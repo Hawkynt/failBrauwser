@@ -298,6 +298,14 @@ impl FormatOption {
         }
     }
 
+    /// Whether the window keeps this choice in front of a person or behind the **Advanced** line. The split is
+    /// the window's arrangement of the same table and not a second table: it names no option that
+    /// [`FormatOption::all`] does not, and it decides nothing about what the command carries — a row behind
+    /// the line still holds its value and still reaches the tool (README: *Four choices stay in front of you*).
+    pub fn in_sight(self) -> bool {
+        matches!(self, FormatOption::VolumeName | FormatOption::AllocationUnit | FormatOption::Quick)
+    }
+
     /// The words the window shows for this option.
     pub fn label(self) -> &'static str {
         use FormatOption::*;
@@ -800,6 +808,16 @@ mod tests {
             assert!(rows.contains(&item.as_str()), "the README option table lists {item:?}, which no option answers");
             if cells.iter().all(|c| c == "✓") { assert_eq!(item, FormatOption::DeviceIcon.readme_row(), "only the device icon is ticked everywhere"); }
         }
+    }
+
+    /// Four choices answer without opening anything, and everything else in the table sits behind the line.
+    /// The split arranges this table and can name nothing the table does not have.
+    #[test]
+    fn only_the_choices_of_the_window_stay_in_sight() {
+        let sight: Vec<FormatOption> = FormatOption::all().iter().copied().filter(|o| o.in_sight()).collect();
+        assert_eq!(sight, [VolumeName, AllocationUnit, Quick], "the four choices the README names stay in sight — file system, name, unit, quick; the file system, the device icon and the typed confirmation answer with controls of their own, and the name with its entry above the rows");
+        assert!(!Encryption.in_sight() && !DeviceIcon.in_sight() && !LogSize.in_sight() && !Overwrite.in_sight(), "an advanced row is never in sight");
+        assert!(VolumeName.in_sight(), "the name a volume is called is never something a person has to open a section for");
     }
 
     /// The device icon is offered by every file system and contributes nothing to the command,

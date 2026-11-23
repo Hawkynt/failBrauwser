@@ -148,8 +148,13 @@ struct Page {
     wanted: String,
     grid: gtk::Grid,
     chooser: gtk::ComboBoxText,
-    /// The option rows of the chosen file system, rebuilt whenever it changes.
+    /// The option rows the window keeps in front of a person, rebuilt whenever the file system changes.
     options: gtk::Grid,
+    /// The rows inside the collapsible section every other row of the same table stands in, closed until a
+    /// person opens it. Opening it answers nothing to the command: a row behind the line still holds its value
+    /// (README: *Four choices stay in front of you*). The section itself is a child of `grid` and is opened by
+    /// its own expander, which nothing here has to hold on to.
+    more: gtk::Grid,
     name: gtk::Entry,
     /// The shorter name the file system really carries, beside the entry.
     carried: gtk::Label,
@@ -187,6 +192,18 @@ impl Page {
         options.set_column_spacing(12);
         options.set_row_spacing(6);
 
+        // The rest of the same table, behind a line a person opens. The section is closed when the window
+        // opens because the rows in it are the ones a format rarely needs; opening it changes what is seen
+        // and never what is chosen.
+        let more = gtk::Grid::new();
+        more.set_column_spacing(12);
+        more.set_row_spacing(6);
+        let advanced = gtk::Expander::new(Some("_Advanced"));
+        advanced.set_widget_name("advanced");
+        advanced.set_use_markup(false);
+        advanced.set_valign(gtk::Align::Start);
+        advanced.add(&more);
+
         let name = gtk::Entry::new();
         name.set_widget_name(FormatOption::VolumeName.field());
         name.set_width_chars(30);
@@ -223,20 +240,21 @@ impl Page {
         grid.attach(&key("File system:"), 0, 0, 1, 1);
         grid.attach(&chooser, 1, 0, 2, 1);
         grid.attach(&options, 0, 1, 3, 1);
-        grid.attach(&key("Volume name:"), 0, 2, 1, 1);
-        grid.attach(&name, 1, 2, 1, 1);
-        grid.attach(&carried, 1, 3, 2, 1);
-        grid.attach(&key(FormatOption::DeviceIcon.label()), 0, 4, 1, 1);
-        grid.attach(&icon, 1, 4, 2, 1);
-        grid.attach(&key("Device shape:"), 0, 5, 1, 1);
-        grid.attach(&shape, 1, 5, 2, 1);
-        grid.attach(&evidence, 1, 6, 2, 1);
-        grid.attach(&asking, 0, 7, 1, 1);
-        grid.attach(&typed, 1, 7, 1, 1);
+        grid.attach(&advanced, 0, 2, 3, 1);
+        grid.attach(&key("Volume name:"), 0, 3, 1, 1);
+        grid.attach(&name, 1, 3, 1, 1);
+        grid.attach(&carried, 1, 4, 2, 1);
+        grid.attach(&key(FormatOption::DeviceIcon.label()), 0, 5, 1, 1);
+        grid.attach(&icon, 1, 5, 2, 1);
+        grid.attach(&key("Device shape:"), 0, 6, 1, 1);
+        grid.attach(&shape, 1, 6, 2, 1);
+        grid.attach(&evidence, 1, 7, 2, 1);
+        grid.attach(&asking, 0, 8, 1, 1);
+        grid.attach(&typed, 1, 8, 1, 1);
 
         let button = gtk::Button::with_mnemonic("_Format");
 
-        Page { wanted, grid, chooser, options, name, carried, typed, icon, shape, button, controls: RefCell::new(Vec::new()) }
+        Page { wanted, grid, chooser, options, more, name, carried, typed, icon, shape, button, controls: RefCell::new(Vec::new()) }
     }
 
     /// The file system the dropdown names, or nothing where it names none.
@@ -247,12 +265,16 @@ impl Page {
     /// The option rows of the chosen file system: every option the table says that file system has a
     /// switch for, and no row for one it has none for.
     fn fill(&self) {
-        for child in self.options.children() {
-            self.options.remove(&child);
+        // Both grids hold rows of the same table, so both are emptied — a row left behind in the closed
+        // section would be a row the choice no longer carries yet still stands there.
+        for holder in [&self.options, &self.more] {
+            for child in holder.children() {
+                holder.remove(&child);
+            }
         }
         self.controls.borrow_mut().clear();
         let Some(fs) = self.chosen() else { return };
-        let mut y = 0;
+        let (mut y, mut deep) = (0, 0);
         for option in FormatOption::all() {
             // The name has an entry of its own, and the device icon writes no switch at all — it arrives with
             // the files that carry it, and has its box and its shape dropdown above the confirmation — so
@@ -261,38 +283,42 @@ impl Page {
                 continue;
             }
             let Some(values) = option.values(fs) else { continue };
+            // The row goes to the grid its place says: in front of the line, or inside the section that
+            // opens. Both hold the same table's rows and both answer to `carries`.
+            let holder: &gtk::Grid = if option.in_sight() { &self.options } else { &self.more };
+            let row = if option.in_sight() { y } else { deep };
             let label = key(option.label());
-            self.options.attach(&label, 0, y, 1, 1);
+            holder.attach(&label, 0, row, 1, 1);
             let control = match values {
                 Values::Toggle | Values::InvertedToggle => {
                     let c = gtk::CheckButton::new();
                     // The two switches that ask for the off state arrive on by default, because the tool
                     // does that work unless it is told not to.
                     c.set_active(matches!(values, Values::Toggle));
-                    self.options.attach(&c, 1, y, 1, 1);
+                    holder.attach(&c, 1, row, 1, 1);
                     if matches!(values, Values::Toggle) { Control::Toggle(c) } else { Control::Inverted(c) }
                 }
                 Values::Sizes(list) => {
                     let c = list_control(&list.iter().map(|bytes| (bytes.to_string(), format!("{} — {bytes} B", human_size(*bytes as u64)))).collect::<Vec<_>>());
-                    self.options.attach(&c, 1, y, 1, 1);
+                    holder.attach(&c, 1, row, 1, 1);
                     Control::Choice(c)
                 }
                 // A short range is a list to choose from; a wide one is a number to type, and its bottom
                 // is the tool's own answer, which is what the tool says 0 means.
                 Values::Count(lo, hi) if hi - lo <= 12 => {
                     let c = list_control(&(lo..=hi).map(|n| (n.to_string(), n.to_string())).collect::<Vec<_>>());
-                    self.options.attach(&c, 1, y, 1, 1);
+                    holder.attach(&c, 1, row, 1, 1);
                     Control::Choice(c)
                 }
                 Values::Count(lo, hi) => {
                     let s = gtk::SpinButton::with_range(lo as f64, hi as f64, 1.0);
                     s.set_digits(0);
-                    self.options.attach(&s, 1, y, 1, 1);
+                    holder.attach(&s, 1, row, 1, 1);
                     Control::Number(s)
                 }
                 Values::States(words) => {
                     let c = list_control(&words.iter().map(|w| (w.to_string(), w.to_string())).collect::<Vec<_>>());
-                    self.options.attach(&c, 1, y, 1, 1);
+                    holder.attach(&c, 1, row, 1, 1);
                     Control::Choice(c)
                 }
                 Values::Label | Values::Nothing => continue,
@@ -300,11 +326,13 @@ impl Page {
             control.widget().set_widget_name(option.field());
             control.widget().set_tooltip_text(Some(&hint(&values)));
             self.controls.borrow_mut().push((*option, values, control, label));
-            y += 1;
+            if option.in_sight() { y += 1 } else { deep += 1 };
         }
         // Rows rebuilt after the window was shown arrive hidden, so they are shown here — a row that is not
-        // seen is a row that cannot be chosen. Which of them this choice carries is decided next.
+        // seen is a row that cannot be chosen. Which of them this choice carries is decided next, and which
+        // of them the closed section hides is GTK's own answer to `is_expanded`.
         self.options.show_all();
+        self.more.show_all();
         self.sync();
     }
 

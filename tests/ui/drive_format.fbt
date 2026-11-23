@@ -48,6 +48,29 @@ format-set fs-choice = FAT32
 expect-no-format-text Compress new files by default
 expect-format-text Allocation unit size
 format-set fs-choice = NTFS
+# Four choices answer without opening anything, and every other row of the table stands behind a section that
+# opens and closes: the log-size row and the encryption mark are there and hidden, and what a person clicks
+# shows them. Closing the section again takes the row from the eye and keeps what was set in it, because
+# hiding a section is no way of unchoosing what the act is handed. The encryption mark belongs to NTFS alone:
+# exFAT has no such row at all, since there is nothing there to mark (README: *Four choices stay in front of
+# you*, *Encryption is the one mark this system's format tool cannot make*).
+expect-format-row volume-name = shown
+expect-format-row allocation-unit = shown
+expect-format-row quick = shown
+expect-format-row log-size = hidden
+expect-format-row encryption = hidden
+format-advanced = on
+expect-format-row log-size = shown
+expect-format-row encryption = shown
+format-set log-size = 4096
+format-advanced = off
+expect-format-row log-size = hidden
+expect-format-value log-size = 4096
+format-set fs-choice = exFAT
+expect-format-row encryption = none
+expect-format-row compression = none
+expect-format-row allocation-unit = shown
+format-set fs-choice = NTFS
 # The name the volume is called, and the shorter one it carries.
 format-set volume-name = Family Pictures of the summer holidays in 2026
 expect-format-text the volume itself carries

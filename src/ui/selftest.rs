@@ -17,7 +17,7 @@
 //! `shortcut-menu <entry> : <item>` (`Show Hidden Entry/<name>` for the submenu),
 //! `shortcut-drag <entry> > <before entry>`, `shortcut-drop <folder> > <before entry>`,
 //! `window-snapshot <png>`, `wait-error <text>`, `wait-dialog <text>`,
-//! `dialog-button <dialog text> : <button>`, `dialog-entry <dialog text> = <text>`, `expect-dialog-entry <dialog text> = <text>`, `wait-no-dialog <text>`, `properties-choose-app <desktop id>`, `clipboard-text <text>`, `batch-set <field> = <value>`, `dialog-set <dialog> : <field> = <value>`, `expect-dialog-label <dialog> : <text>`, `network-add-server`, `expect-batch-preview <a -> b | …>`, `expect-batch-status <text>`, `properties-button <label>`, `wait-properties-text <text>`, `properties-set <field> = <value>`, `expect-properties-button <label> = none|off|on`, `expect-format-button = none|off|on`, `format-set <field> = <value>`, `format-accept`, `expect-format-text <text>`, `expect-no-format-text <text>`, `icon-set <field> = <value>`, `expect-icon-text <text>`, `expect-icon-button = none|off|on`, `icon-accept`, `expect-drive-picture <title> : <file name>|none`,
+//! `dialog-button <dialog text> : <button>`, `dialog-entry <dialog text> = <text>`, `expect-dialog-entry <dialog text> = <text>`, `wait-no-dialog <text>`, `properties-choose-app <desktop id>`, `clipboard-text <text>`, `batch-set <field> = <value>`, `dialog-set <dialog> : <field> = <value>`, `expect-dialog-label <dialog> : <text>`, `network-add-server`, `expect-batch-preview <a -> b | …>`, `expect-batch-status <text>`, `properties-button <label>`, `wait-properties-text <text>`, `properties-set <field> = <value>`, `expect-properties-button <label> = none|off|on`, `expect-format-button = none|off|on`, `format-set <field> = <value>`, `format-accept`, `format-advanced = on|off`, `expect-format-row <field> = shown|hidden|none`, `expect-format-value <field> = <text>`, `expect-format-text <text>`, `expect-no-format-text <text>`, `icon-set <field> = <value>`, `expect-icon-text <text>`, `expect-icon-button = none|off|on`, `icon-accept`, `expect-drive-picture <title> : <file name>|none`,
 //! `expect-default-app <content type> = <desktop id>`, `fake-phone <name> = <folder>`,
 //! `wait-drive-text <title> : <text>`, `wait-no-drive-text <title> : <text>`,
 //! `drive-button <title> : <row text> : <button>`, `drives-menu <title> : <item>`, `expect-no-format-text <text>`, `expect-tabs <a | b>`, `expect-title <text>`,
@@ -205,6 +205,52 @@ fn set_field(w: &gtk::Widget, value: &str) -> Result<(), String> {
         return Err("cannot set that field".into());
     }
     Ok(())
+}
+
+/// Whether the named control answers to the eye: its own flag, every ancestor's flag as far as the window,
+/// and the state of any section that opens and closed around it — a section that is shut hides what stands in
+/// it without hiding the controls' own flags, which is exactly the difference a scenario has to see.
+fn named_shown(root: &gtk::Widget, name: &str) -> Option<bool> {
+    let w = find_named(root, name)?;
+    if !w.is_visible() { return Some(false); }
+    let mut current = w.parent();
+    while let Some(node) = current {
+        if node.downcast_ref::<gtk::Expander>().is_some_and(|e| !e.is_expanded()) || !node.is_visible() { return Some(false); }
+        current = node.parent();
+    }
+    Some(true)
+}
+
+/// The names the controls of a window answer to, for the refusal that names none of them.
+fn named_field_names(root: &gtk::Widget) -> Vec<String> {
+    let mut names = vec![];
+    if !root.widget_name().is_empty() {
+        names.push(root.widget_name().to_string());
+    }
+    if let Some(c) = root.downcast_ref::<gtk::Container>() {
+        for child in c.children() {
+            names.extend(named_field_names(&child));
+        }
+    }
+    names
+}
+
+/// What a control holds, in the one words a scenario compares against: a tick, the chosen entry of a list,
+/// the number of a spinner, the text of an entry.
+fn field_value(w: &gtk::Widget) -> String {
+    if let Some(spin) = w.downcast_ref::<gtk::SpinButton>() {
+        return format!("{}", spin.value() as i64);
+    }
+    if let Some(e) = w.downcast_ref::<gtk::Entry>() {
+        return e.text().to_string();
+    }
+    if let Some(c) = w.downcast_ref::<gtk::CheckButton>() {
+        return if c.is_active() { "on".into() } else { "off".into() };
+    }
+    if let Some(c) = w.downcast_ref::<gtk::ComboBoxText>() {
+        return c.active_id().map(String::from).unwrap_or_else(|| "none".into());
+    }
+    String::new()
 }
 
 /// A key pressed and let go in `widget`'s window, as the keyboard sends it: the focused widget
@@ -594,6 +640,38 @@ fn run_step(r: &mut Runner, step: &str) -> Result<(), String> {
                 return Err("the button is disabled".into());
             }
             b.clicked();
+        }
+        "expect-format-row" => {
+            // expect-format-row <field> = shown|hidden|none: whether the open Format dialog shows that row.
+            // `none` is the answer when the chosen file system has no such row at all, `hidden` when the row
+            // stands there but the section it belongs to is closed or the choice took it away, and `shown`
+            // when a person sees it and can set it (README: *Four choices stay in front of you*).
+            let (name, want) = arg.split_once(" = ").map(|(n, v)| (n.trim(), v.trim())).ok_or("usage: expect-format-row <field> = shown|hidden|none")?;
+            let d = format_dialog().ok_or("no Format dialog")?;
+            match named_shown(d.upcast_ref(), name) {
+                None if want == "none" => {}
+                None => return Err(format!("no row named {name:?}; the dialog names {:?}", named_field_names(d.upcast_ref()))),
+                Some(shown) if shown == (want == "shown") => {}
+                Some(shown) => return Err(format!("row {name:?} is {} and not {want}", if shown { "shown" } else { "hidden" })),
+            }
+        }
+        "expect-format-value" => {
+            // expect-format-value <field> = <text>: what that control holds now, whether or not the section
+            // it stands in is open — which is how a scenario pins that closing a section is no way of
+            // unchoosing what the act is handed.
+            let (name, want) = arg.split_once(" = ").map(|(n, v)| (n.trim(), v.trim())).ok_or("usage: expect-format-value <field> = <text>")?;
+            let d = format_dialog().ok_or("no Format dialog")?;
+            let got = field_value(&find_named(d.upcast_ref(), name).ok_or("no such field")?);
+            if got != want {
+                return Err(format!("{name:?} holds {got:?}, not {want:?}"));
+            }
+        }
+        "format-advanced" => {
+            // format-advanced = on|off: the section the advanced rows stand in, opened or closed the way the
+            // heading is clicked. What the dialog hands the act does not answer to it.
+            let d = format_dialog().ok_or("no Format dialog")?;
+            let e = find_named(d.upcast_ref(), "advanced").ok_or("no Advanced section")?;
+            e.downcast_ref::<gtk::Expander>().ok_or("the named control opens nothing")?.set_expanded(arg.trim().trim_start_matches('=').trim() == "on");
         }
         "icon-set" => {
             // icon-set <field name> = <value>: a field of the open Device icon window.
