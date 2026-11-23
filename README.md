@@ -1047,7 +1047,17 @@ table belong to this system's format tool* — which told a Linux user that noth
 named nothing to change it with. The table in this module stays as the fallback for a usage that answers
 nothing readable, so an unreadable tool is neither left without a format nor handed a switch nobody named.
 The file systems offered over there are the ones whose `mkfs.<type>` this machine actually has, which takes
-ReFS out of the offer there instead of meeting a refusal at the moment the format would run. The privileged
+ReFS out of the offer there instead of meeting a refusal at the moment the format would run. A volume's own
+record naming such a file system does not put it back into that dropdown: the record says what the volume
+**is**, not what this machine could write it into, and a dropdown that offers only refusals is no offer.
+That same page says beside an option grid that stayed empty **which** half is missing — *<program> is not
+on this machine's path, so <file system> is not offered here* where no tool stands, and the *answered no
+usage* words above where one stands and answers nothing readable — because an empty grid with no sentence
+beside it reads as a broken window rather than as an answer. And before either of those questions is asked,
+the device the format would be written on is asked of this machine: one it does not have is refused
+*<device> is no device this machine has to format*, the same words on every machine, so the refusal of a
+format that could never stand there is told without probing what that machine happens to have installed.
+The privileged
 run keeps the same closed gate on both sides: after the program, every argument is a switch that same
 parse named or the one device being written, where the rule before refused every `-` in front of any
 option at all. **None of this has been run on a Linux machine**: no usage text of any `mkfs.<type>` was ever
