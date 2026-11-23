@@ -954,7 +954,8 @@ pin the name it was given.
 dropdown lists the file systems this machine offers for *that* volume, and on Windows the machine
 answers through the tool that will run: its own usage text is asked once (`format /?`, started without
 a window) and only the file-system words that text names are offered, so a build whose tool answers
-for fewer of them offers fewer. There is no system answer to prefer: `FSCTL_QUERY_FILE_SYSTEM_SUPPORT`
+for fewer of them offers fewer — with the one exception the *allocation unit* section below names,
+where what will run is this machine's storage engine rather than `format`. There is no system answer to prefer: `FSCTL_QUERY_FILE_SYSTEM_SUPPORT`
 measured on this build fails for `C:` and `F:` alike, with and without rights on the handle, and names
 nothing about what a volume could be formatted to. `format.exe` on this build names FAT, FAT32, exFAT,
 NTFS, ReFS and UDF, and a volume narrows that list by its size and kind. Choosing one shows only the options that file system has, and
@@ -1090,11 +1091,47 @@ answered `Unzulässiger Parameter` (exit 4) in front of any drive being opened �
 system the tool names, so ReFS is left with 4096 alone. The usage text's larger numbers (up to 2 MiB for NTFS,
 up to 32 MiB for exFAT, up to 64 KiB for FAT) are therefore not offered here: a dropdown whose choice can only
 end in another program's refusal is not an offer, and the reaching of those larger units belongs to the
-machine's own disk tools rather than to this window. One offer follows from that ceiling: a volume of 64 GB
-is no longer offered as FAT32, because 8192-byte clusters over that size are 7 831 836 clusters and FAT32
-stops at 4 177 917 of them — the cluster-count rule above is what refuses it, in its own words, and no unit
-this tool takes can bring that volume inside the band. What the tool refuses at run time is still quoted in its
-own words wherever it answers, so nothing is claimed about a value that was never asked.
+machine's own disk tools rather than to this window. One offer followed from that ceiling on 2026-11-19: a
+volume of 64 GB was left out of the FAT32 offer, because 8192-byte clusters over that size are 7 831 836
+clusters and FAT32 stops at 4 177 917 of them — the cluster-count rule above is what refused it, in its own
+words, and no unit this tool takes can bring that volume inside the band. What the tool refuses at run time is
+still quoted in its own words wherever it answers, so nothing is claimed about a value that was never asked.
+**That refusal no longer ends the offer: since 2026-11-23 the window reaches past the tool where the
+machine's own engine answers — the next paragraph — and the sentence above stands as the refusal of the
+tool half only.**
+
+**When the tool cannot carry a file system this table names, this machine's storage engine can, and the
+window follows the engine there.** Measured on 2026-11-23 on this very 64 GB stick: Windows' own format
+dialog — the storage engine behind it, the same one `Format-Volume` and the `MSFT_Volume` WMI class drive
+— wrote it **FAT32 with 8192-byte clusters**, which is 7 824 400 clusters over 64 097 484 800 bytes, far
+past the 4 177 917 the tool's text states: that band is the tool's own rule, not this machine's limit. The
+engine is not a program this feature starts — the privileged run asks it through its Windows interface
+(`MSFT_Volume::Format` in the storage namespace), so `docs\TOOL-STARTS.md` gains no new row for it; the
+start it rides is the privileged self, which is already named there. The engine path exists for exactly one
+file system, **FAT32**, and only for the sizes the tool's own numbers push out of reach: above
+34 225 496 064 bytes (the 4 177 917 clusters of the tool's largest accepted 8192-byte unit), up to the
+2 TB that Microsoft's own documentation names for FAT32 on this Windows — named there as **documentation,
+not a measurement**: no volume that large has been asked here, and where the engine ever disagrees at run
+time its refusal is quoted in its own words, as every other answer's is. Everything at or below that line
+stays with `format`, exactly as above. The engine's own contract, read from its class on 2026-11-23, names
+the parameters this window carries and nothing else: the file system word (FAT32 only), `AllocationUnitSize`,
+`Full`, `NoTrim` and a name; `Force` is refused as a matter of this feature's own rule that a volume one of
+its own operations holds is never torn out from under it, and the rest of the engine's parameters belong to
+file systems that stay with the tool. In the window this changes no row's name: quick rides `Full` inverted
+(ticked means `Full` off — the engine's own default; unticked asks the full initialization), trim rides the
+same inverted `NoTrim` row, and the **overwrite row is taken away** for the engine's FAT32 because the
+engine names no parameter for it — the same rule that took rows away for a tool over there whose usage
+named no word. The volume name is not an engine parameter on this path: it is written after the format, the
+way every FAT name is written here, and the 11-character rule is the file system's own and unchanged. The
+allocation-unit row for the engine's FAT32 carries only units **this machine has answered back with** — at
+first writing, 8192, measured today by the format Windows itself performed on this stick — and the live
+step of this feature's own verification records the rest beside it (`docs\WINDOWS.md`). The arguments that
+travel to the privileged run carry an engine marker ahead of the same table-shaped list; the elevated run
+re-reads its guard against the engine's closed set before anything exists: marker exactly once, FAT32
+exactly, a unit from that measured row, quick and trim as named above, the name as a carried name, any
+other switch refused — and no mark, because the encryption mark is NTFS' and NTFS stays with the tool.
+Where the tool's own output stood in the result window, the engine's answer words stand on this path. The
+offer, the typed-letter confirmation, the elevation and the refusals in front of it are unchanged.
 
 A volume the machine names no size for is refused a format outright, in the words *the machine names no
 usable size for this volume, so no file system can be chosen for it*, and its offer comes back empty. That was
