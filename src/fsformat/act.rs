@@ -12,6 +12,9 @@
 
 #[cfg(any(windows, test))]
 use super::{Target, format_argv};
+/// The shape of a switch's allowed values, which is what the privileged guard reads the table by.
+#[cfg(windows)]
+use super::Values;
 use super::{FormatOption, FileSystem, NamePlan, Shape, Value, accepted, carried_name, holds_our_own_image, icon, name_plan, refusal, tool_file_systems};
 use crate::drives::Volume;
 use std::path::{Path, PathBuf};
@@ -419,12 +422,7 @@ fn run_format(arguments: &[String]) -> Result<String, String> {
     let (command, mark) = take_carried_mark(&with_name)?;
     #[cfg(windows)]
     {
-        if command.first().map(String::as_str).filter(|target| is_drive_letter(target)).is_none() {
-            return Err(format!("The format command must name the volume by its drive letter, and not {:?}.", command.first().map(String::as_str).unwrap_or_default()));
-        }
-        for switch in command.iter().skip(1) {
-            if !switch.starts_with('/') || switch.contains('"') || switch.chars().any(char::is_control) { return Err(format!("{switch:?} is not a switch of the format table.")); }
-        }
+        guard_command(&command)?;
         // Asked by its own file name: a start without an extension gets `.exe` appended, and the tool on
         // this build is `format.com` (measured; docs\TOOL-STARTS.md).
         let words = act_tool("format.com", &command)?;
@@ -461,6 +459,52 @@ fn take_carried_name(arguments: &[String]) -> Result<(Vec<String>, Option<String
     if label.chars().any(char::is_control) { return Err(format!("the name {NAME} carries holds a control character: {label:?}.")); }
     if arguments.iter().skip(at + 1).any(|argument| argument == NAME) { return Err(format!("{NAME} was named more than once.")); }
     Ok((arguments.iter().enumerate().filter(|(n, _)| *n != at && *n != at + 1).map(|(_, argument)| argument.clone()).collect(), Some(label.clone())))
+}
+
+/// The command the privileged run will start the format tool with, checked against the **table** rather than
+/// against the shape of a switch. The list travelled through the machine's command line on its way to a run
+/// that holds the administrator's rights, so a switch the table never named for this file system, a value
+/// outside the values that option names for it, and a file-system word the table has none of are each refused
+/// here, before a tool exists at all. The volume by its letter is the list's first argument, `/FS:` names the
+/// file system the rest are checked against, and `/Y` is this feature's own rule that the tool never prompts.
+#[cfg(windows)]
+fn guard_command(command: &[String]) -> Result<(), String> {
+    if command.first().map(String::as_str).filter(|target| is_drive_letter(target)).is_none() {
+        return Err(format!("The format command must name the volume by its drive letter, and not {:?}.", command.first().map(String::as_str).unwrap_or_default()));
+    }
+    for argument in command.iter().skip(1) {
+        if !argument.starts_with('/') || argument.contains('"') || argument.chars().any(char::is_control) { return Err(format!("{argument:?} is not a switch of the format table.")); }
+    }
+    // Exactly one file system, named: it is what the rest of the list is checked against, and a list naming
+    // two of them is not a command this feature built.
+    let words: Vec<String> = command.iter().skip(1).filter(|argument| argument.starts_with("/FS:")).map(|argument| argument[4..].to_string()).collect();
+    let [word] = words.as_slice() else { return Err(format!("The format command must name one file system to check its switches against, and not {words:?}.").into()) };
+    let fs = FileSystem::parse(word).ok_or(format!("{word} names no file system this table has switches for."))?;
+    for argument in command.iter().skip(1) {
+        if argument.starts_with("/FS:") || argument == "/Y" { continue; }
+        if !FormatOption::all().iter().any(|option| option_answers(*option, fs, argument)) { return Err(format!("{argument:?} is not a switch of the format table.")); }
+    }
+    Ok(())
+}
+
+/// Whether `argument` is this option's switch on this file system: that switch exactly where the option
+/// answers on or off, and that switch with a value the option allows for it where it takes one. The off-state
+/// switches (`/NoTrim`, `/NoRepairLogs`) are bare switches of their own; every switch that takes a value
+/// carries its colon, so no value switch is ever read as the head of another one.
+#[cfg(windows)]
+fn option_answers(option: FormatOption, fs: FileSystem, argument: &str) -> bool {
+    let Some(switch) = option.switches_for(fs).first() else { return false };
+    if argument == *switch { return matches!(option.values(fs), Some(Values::Toggle | Values::InvertedToggle)); }
+    let Some(rest) = argument.strip_prefix(switch) else { return false };
+    match option.values(fs) {
+        Some(Values::Sizes(list)) => rest.parse::<u32>().is_ok_and(|value| list.contains(&value)),
+        Some(Values::Count(lo, hi)) => rest.parse::<u32>().is_ok_and(|value| value >= lo && value <= hi),
+        Some(Values::States(words)) => words.contains(&rest),
+        // A name the tool's own switch takes reached the command already, and a quote or a control character
+        // in it was refused above.
+        Some(Values::Label) => !rest.is_empty(),
+        _ => false,
+    }
 }
 
 /// The list the privileged run was handed, with the encryption flag taken out of it, and whether it stood
@@ -676,6 +720,26 @@ mod tests {
         // The mark travels as a flag of the act and is taken out before the tool exists; that it never
         // reaches a command is the other test's claim. What this one holds is the guard's own rule: an
         // argument that is no switch at all is refused before the tool is started.
+    }
+
+    /// The privileged run's guard names the **table**, not merely the shape of a switch: this list reaches a
+    /// run that holds the administrator's rights by travelling through the machine's command line, so a switch
+    /// the table never named, a value outside the values that option names for that file system, and a file
+    /// system word the table has none of are each refused before a tool exists. The command the table builds
+    /// itself passes, switches and all.
+    #[test]
+    #[cfg(windows)]
+    fn the_privileged_guard_names_the_table_and_not_merely_the_shape_of_a_switch() {
+        let good = format_argv(Target { letter: 'f', size: 64_160_400_896 }, FileSystem::Ntfs, &[(VolumeName, Text("Samsung-64-GB".into())), (AllocationUnit, Bytes(4096)), (Quick, On), (Compression, On), (Encryption, On), (BiggerFileRecords, State("enable")), (LogSize, Count(4096)), (ShortNames, State("disable")), (RepairLogs, Off), (Trim, Off), (DirectAccess, State("disable")), (TransactionalNames, State("disable"))]).unwrap();
+        assert!(guard_command(&good).is_ok(), "{good:?}");
+        for foreign in ["/NOTASWITCH", "/A:9999", "/S:maybe", "/P:7", "/FS:BOGUS", "/C:", "/SHA256Checksums", "-C"] {
+            let mut command = vec!["F:".to_string(), "/FS:NTFS".to_string(), "/Y".to_string()];
+            command.push(foreign.into());
+            assert!(guard_command(&command).is_err(), "{foreign:?} passed the guard of an elevated run");
+        }
+        // The name and the mark of the act are no switches, and they are taken out of the list before this
+        // guard runs — so a list still holding either is not a command at all.
+        assert!(guard_command(&["F:".into(), "/FS:NTFS".into(), "/Y".into(), ENCRYPT.into()]).is_err(), "a flag of the act is no switch");
     }
 
     /// The mark the format tool cannot make travels to the privileged run as one flag of its own, the way a

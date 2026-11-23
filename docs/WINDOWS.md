@@ -1047,6 +1047,16 @@ under `C:\fbprobe` and never on `F:`:
 - **The exit code was first read wrong, and that is recorded so it is not repeated.** `cipher … | head -6`
   answers `exit=0` because that is `head`'s status; the same command with its output redirected to a file
   answers 1. Every status claim in this section comes from the redirected form.
+- **What the new flag found about the guard in front of an elevated run.** The rule there said *an argument
+  that is no switch of the format table is refused*, and what it checked was the **shape**: `/A:9999`,
+  `/S:maybe`, `/P:7` and `/NOTASWITCH` all start with `/`, so all of them passed and reached the tool inside a
+  run that holds the administrator's rights. The guard now reads the table: the file system named by the one
+  `/FS:` argument of the list decides which switches exist, and each value is read against the values that
+  option names for it (a size out of the sizes, a word out of the state words, a count inside the bounds), so
+  the command `format_argv` builds passes whole while those four are each refused — and a list naming two file
+  systems, or none, is refused rather than checked against whichever came first. This was only noticed because
+  the encryption flag had to be taken out of the same list before the guard ran: writing that test asked what a
+  foreign argument does, and the answer was not what the sentence beside it claimed.
 - **The compression twin, from its own tool.** `compact /C` marks folders so that files added later are
   compressed, and `compact /EXE` is executable compression — no encryption — which is why the window offers
   the file system's own `/C` for compression and the machine's `cipher /E` for encryption and calls neither
