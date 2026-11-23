@@ -14,11 +14,12 @@ pub mod act;
 pub mod art;
 pub mod ico;
 pub mod icon;
+pub mod mkfs;
 
 use crate::drives::Volume;
 
 /// A file system the installed format tool can write.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FileSystem {
     Fat,
     Fat32,
@@ -270,6 +271,18 @@ impl FormatOption {
         })
     }
 
+    /// The values this row takes **over there**: only a file system's `mkfs.<type>` names its switches, so a
+    /// row stands there only where that tool's own usage names the alias this table has for the row, and only
+    /// as a tick — a switch that takes a value names no row over there until some unit stands behind it
+    /// (README: *Over there the same table is filled by the tools that will do the work*). `None` where the
+    /// tool is absent or names nothing, which is the same answer whether the tool is missing or unreadable.
+    pub fn values_there(self, fs: FileSystem) -> Option<Values> {
+        // The name travels with the act and the icon with its four files: both have controls of their own and
+        // are never rows of the option grid over there either.
+        if matches!(self, FormatOption::VolumeName | FormatOption::DeviceIcon) { return None; }
+        mkfs::rows(fs).and_then(|rows| mkfs::aliased(&rows, self, fs)).map(|_| Values::Toggle)
+    }
+
     /// The name the format window gives this option's control, which is also the name a scenario
     /// drives it by (`format-set allocation-unit = 4096`). Stable: a scenario names these, so a row
     /// renamed here is a scenario that stops answering, which is the point.
@@ -385,9 +398,14 @@ pub fn offer(volume: &Volume) -> Vec<String> {
 /// one matching the switches this table names: a build whose tool answers for fewer of them is offered
 /// fewer. Empty where the read fails, which leaves the whole table as the offer instead of inventing a
 /// shorter list (README: *Formatting a volume*).
+///
+/// Over there the answer is not a usage text but a presence: each file system's `mkfs.<type>` stands on
+/// this machine or it does not, and only the ones that stand are offered — which takes ReFS out, since no
+/// program is named for it at all. An empty answer there means no tool at all, and no format offer (README:
+/// *Formatting a volume*).
 pub fn tool_file_systems() -> Vec<FileSystem> {
     static ONCE: std::sync::OnceLock<Vec<FileSystem>> = std::sync::OnceLock::new();
-    ONCE.get_or_init(|| named_by_tool(&tool_usage_text())).clone()
+    ONCE.get_or_init(|| if cfg!(windows) { named_by_tool(&tool_usage_text()) } else { mkfs::file_systems() }).clone()
 }
 
 /// Which of the table's file systems the tool names in the part of its usage text that explains `/FS:`.
@@ -421,14 +439,6 @@ fn tool_usage_text() -> String {
     // Asked by its own file name: a start without an extension gets `.exe` appended, and the tool on this
     // build is `format.com` — measured, asking it as `format` answers that it is not installed.
     crate::vcs::run::ask("format.com", std::path::Path::new("."), &["/?"]).text
-}
-
-/// Nothing measurable to ask on the other side: the file systems there come from `mkfs.<type>` programs,
-/// which of them a distribution carries is not something this machine can answer, and inventing their
-/// names is what this module refuses to do. The list stays the table's own, recorded as unverified.
-#[cfg(not(windows))]
-fn tool_usage_text() -> String {
-    String::new()
 }
 
 /// Whether this file system can hold this volume: inside the size the window offers at all, and with
