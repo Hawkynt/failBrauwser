@@ -8,6 +8,7 @@ pub mod device;
 pub mod fastcopy;
 pub mod gvfs;
 pub mod job;
+pub mod journal;
 pub mod names;
 pub mod staging;
 pub mod undo;
