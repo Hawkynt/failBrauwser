@@ -953,6 +953,7 @@ that offer is in this program's own order rather than the order the machine answ
 | quick instead of full | `/Q` | `/Q` | `/Q` | `/Q` | `/Q` |
 | overwrite the whole volume first | `/P:` | `/P:` | `/P:` | `/P:` | `/P:` |
 | compress new files by default | — | — | `/C` | — | — |
+| encrypt new files by default | — | — | ✓ | — | — |
 | bigger file records | — | — | `/L:` | — | — |
 | log size | — | — | `/LogSize:` | — | — |
 | short (8.3) names | — | — | `/S:` | — | — |
@@ -967,6 +968,15 @@ that offer is in this program's own order rather than the order the machine answ
 | duplicate UDF metadata | — | — | — | — | `/D` |
 | device icon (see *Device icons*) | ✓ | ✓ | ✓ | ✓ | ✓ |
 
+**Four choices stay in front of you; the rest sit behind a line you can collapse.** The window keeps the
+file system, the volume name, the allocation unit and quick above the line, and every other row of that
+table behind an **Advanced** expander. The split is the window's arrangement and not the table's:
+nothing appears behind the line that is not a row of the same table, and **collapsing changes nothing the
+command carries** — a row behind the line still holds its value and still reaches the tool, so hiding a
+section is never a way of unchoosing an option. The one row that the chosen file system itself takes
+away (the pass count once quick is ticked, and any row a file system has no switch for) is taken away
+wherever it stands, in front of the line or behind it.
+
 The name row holds a word of its own, because the tool's switch carries a name **only where the tool can
 take it**. Measured on 2026-11-19 by naming a value to the tool on a letter that holds no volume, so the
 answer came from its own parameter check and no volume was reached: a `/V:` value holding a space is refused
@@ -979,6 +989,30 @@ machine's own label call once the format has worked, so the one elevation still 
 answer names them separately: the tool's own words, and *the volume's name is now …*. Over there the same
 shape holds — `mkfs.<type>` is asked alone and the file system's own label program writes the name after it —
 named here and never run on this machine.
+
+**Encryption is the one mark this system's format tool cannot make, so its row above carries no switch of
+that tool.** `format` marks a new NTFS root as compressed with `/C`, which the file system applies to the
+files added afterwards, and names no switch at all for encryption. The same privileged run that writes a
+name the tool's `/V:` refuses therefore asks this machine's own encryption tool for the matching mark once
+the format worked and the name was written: `cipher /E X:\`, the root spelled **with its trailing
+backslash**, because that spelling is what marks the folder itself — measured on 2026-11-23 on a scratch
+folder, where that form answered *Das Verzeichnis …\enc\r\ wird eingerichtet, neue Dateien zu
+verschlüsseln* (the directory is set up to encrypt new files), which is the inheritance the row asks for,
+while the same path without the backslash was read as a name inside the folder above and answered
+`Dateien in C:\fbprobe\ werden verschlüsselt` with `[ERR]` on the entry. The mark is set before the four
+files of a device icon are written, so a mark that worked is a mark those files inherit on their way in.
+Nothing else of that tool is ever asked for: `/K`, `/R:`, `/X`, `/Y`, `/U` and `/W:` manage keys and
+certificates, and this feature makes no key and exports none; `/S` is left out because a volume that was
+just formatted holds nothing to walk; `/H` is left out because the mark goes onto the root while no hidden
+file of ours exists yet. Whether EFS is worth anything where this runs is a measured question, and on this
+machine the answer is flat: the same day it refused the mark with *die Wiederherstellungsrichtlinie für
+diesen Computer enthält ein ungültiges Wiederherstellungszertifikat* (this computer's recovery policy holds
+an invalid recovery certificate) and answered status 1, with and without `/B`, while the format itself had
+already succeeded — so the window shows both halves, in the tool's own words, and says which of them
+failed. **No successful encryption has been measured here**, and Windows' Home editions carry no EFS at
+all, so the row is offered and its refusal quoted rather than the row hidden. The compression twin of this
+row is the tool's own `/C`, and nothing here calls anything else compression: `compact /EXE` is
+executable compression and no encryption, measured from that tool's own text.
 
 Every switch, every value list and every "only for this file system" above is measured from that
 tool's own usage text on this build (2026-11-18, German locale — the switch names and numbers are the
@@ -1001,6 +1035,25 @@ the diskette geometry switches `/F:`, `/T:` and `/N:` — this machine has no fl
 them against, so offering them would be guessing; the 3.5″ and 5.25″ *shapes* stay, since they belong
 to the device icon.
 
+**Over there the same table is filled by the tools that will do the work.** Each `mkfs.<type>` this machine
+has is asked for its own usage text (`--help`, and `-h` for a tool that answers only that — which of the
+two a given tool answers has never been read from one), started without a window and ending with this
+instance like every other reading client, and the words that text names become that file system's rows: a switch that
+tool names is offered with the values its own text gives for it, a row whose word the parse cannot find is
+**not** offered for that file system, and a tool whose usage answers nothing readable is offered with no
+options at all, in the words *<program> answered no usage this window can read, so it is run with none*.
+That last answer replaces the flat refusal this window used to give over there — *the options of the format
+table belong to this system's format tool* — which told a Linux user that nothing could be changed and
+named nothing to change it with. The table in this module stays as the fallback for a usage that answers
+nothing readable, so an unreadable tool is neither left without a format nor handed a switch nobody named.
+The file systems offered over there are the ones whose `mkfs.<type>` this machine actually has, which takes
+ReFS out of the offer there instead of meeting a refusal at the moment the format would run. The privileged
+run keeps the same closed gate on both sides: after the program, every argument is a switch that same
+parse named or the one device being written, where the rule before refused every `-` in front of any
+option at all. **None of this has been run on a Linux machine**: no usage text of any `mkfs.<type>` was ever
+read here, so every shape of that parse rests on usage text written down in this repository's tests rather
+than on a tool that answered.
+
 The allocation-unit row follows what the tool **takes**, and on this build that is far less than what its
 usage text lists. Measured on 2026-11-19 by asking `/A:` of the tool on a letter that holds no volume, so the
 answer came from its own parameter check and no volume was reached: 512, 1024, 2048, 4096 and 8192 get as far
@@ -1014,8 +1067,6 @@ is no longer offered as FAT32, because 8192-byte clusters over that size are 7 8
 stops at 4 177 917 of them — the cluster-count rule above is what refuses it, in its own words, and no unit
 this tool takes can bring that volume inside the band. What the tool refuses at run time is still quoted in its
 own words wherever it answers, so nothing is claimed about a value that was never asked.
-
-to the device icon.
 
 A volume the machine names no size for is refused a format outright, in the words *the machine names no
 usable size for this volume, so no file system can be chosen for it*, and its offer comes back empty. That was
@@ -1034,6 +1085,14 @@ Supported`, refused ReFS for it as *the specified file system is not supported*,
 exFAT and NTFS there, and does not name UDF as a parameter at all. There is no per-volume MFT reserve
 on this Windows to offer — the MFT zone is set machine-wide by `fsutil behavior set mftzone`, which
 this feature never touches — so the NTFS space knob the window offers is the log size.
+
+**Only a file system this machine's own tool writes is offered.** A file system this program would have to
+write by itself is not offered until reading it **and** writing it both exist here, and today failBrauwser
+writes no file system at all — what its helper reads is the contents of archives, not the volume under
+them — so nothing is offered on that basis. The UDF row is this machine's tool's work end to end: the
+revisions in it were read out of that tool's text and no UDF volume was ever written by this program, which
+is why that row is quoted and not measured. Offering a file system this program could only read back would
+be an offer to destroy a volume with no way back.
 
 The volume name is pre-filled with the manufacturer and the size the device icon prints, quick is on
 by default because a full format of a big stick runs for hours, and no command exists until the

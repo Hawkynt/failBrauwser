@@ -1023,3 +1023,47 @@ picture alone, and a named picture that fails the probe is replaced by the next 
   running instance risks a half-copied prefix, and it was not started. No instance the user was running was
   ended. Until the user closes those windows and `winpack\package.ps1` plus `install.ps1` have run, the installed
   image shows no pinned name and no drawn picture for any volume.
+
+## Measured on 2026-11-23 for the format window's whole option surface (M18)
+
+The specification this section's change follows is the README paragraph *Encryption is the one mark this
+system's format tool cannot make*, plus the *Four choices stay in front of you* and *Over there the same
+table is filled by the tools that will do the work* paragraphs. What was read here, on a scratch folder
+under `C:\fbprobe` and never on `F:`:
+
+- **The mark `format` cannot make.** `cipher /E` names the root **with its trailing backslash**:
+  `cipher /E C:\fbprobe\enc\r\` answered *Das Verzeichnis C:\fbprobe\enc\r\ wird eingerichtet, neue
+  Dateien zu verschlüsseln* — the directory set up to encrypt files added later, which is the inheritance
+  the option asks for, and `cipher /?` states the same thing for `/E` in general. The same path **without**
+  that backslash is a different question: `cipher /E C:\fbprobe\enc2` answered *Dateien in C:\fbprobe\
+  werden verschlüsselt* — the folder above, listed as the thing being encrypted — with `enc2 [ERR]` under
+  it. So the trailing backslash is not cosmetic here, and the command is built with it.
+- **EFS does not work on this machine, and the tool says so while the format succeeds.** Every `/E` attempt
+  here was refused with *Die Wiederherstellungsrichtlinie für diesen Computer enthält ein ungültiges
+  Wiederherstellungszertifikat*, and `cipher` answered **status 1** — with `/B` and without it. So the act
+  cannot read its own success from an exit code alone and quotes the tool's words, and the answer tells the
+  user which half worked. **No successful encryption has been measured on this machine**; a Home edition,
+  which carries no EFS at all, was not reached either.
+- **The exit code was first read wrong, and that is recorded so it is not repeated.** `cipher … | head -6`
+  answers `exit=0` because that is `head`'s status; the same command with its output redirected to a file
+  answers 1. Every status claim in this section comes from the redirected form.
+- **The compression twin, from its own tool.** `compact /C` marks folders so that files added later are
+  compressed, and `compact /EXE` is executable compression — no encryption — which is why the window offers
+  the file system's own `/C` for compression and the machine's `cipher /E` for encryption and calls neither
+  by the other's name.
+
+The merge of the two lines was measured as it stood: the lib target **435 passed / 3 failed / 1 ignored**
+— two of those three Linux-shaped assertions, the third the `links::caps_at` assertion that the commit
+before this section made green — `source_rules` 3, `win_startup` 2, `helper_lifetime` 2, `app_icon` 4 and
+`vcs_backends` **16 passed in 8.79 s** all green, and the whole UI target serial **50 passed / 5 failed**
+in 503.27 s. Two of those five answered green on their own afterwards: `archives_as_folders` once
+`helper\FbArchive` had been published again into `target\helper` for the merged helper sources, and
+`big_listings_do_not_freeze_the_window` serially — measured failing at line 10 with a **3 258 ms** stall
+against a **3 000 ms** budget in a run that drove three scenarios at once, and green in a serial run of the
+same two scenarios (71.06 s for both). Of the three that stay red, `custom_actions` is this checkout's path
+holding a space and `encrypted_drive_with_lvm_inside` is a Linux-shaped assertion.
+`location_bar_completes_paths` is neither: it fails serially in a space-free `--target-dir` as well, and the
+merge cannot be its cause — `git diff c218ff8 HEAD` touches `tests\ui\location_complete.fbt`, no
+`pathcomplete` file and no `location` verb of `src\ui\selftest.rs` at all, so scenario, code and driver are
+identical on both sides of the merge. It is a Windows-side gap of a scenario that spells its expectations
+with the separator of the other side, named here as a known failure and left out of this change's scope.
