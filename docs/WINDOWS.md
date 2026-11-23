@@ -1077,3 +1077,44 @@ merge cannot be its cause — `git diff c218ff8 HEAD` touches `tests\ui\location
 `pathcomplete` file and no `location` verb of `src\ui\selftest.rs` at all, so scenario, code and driver are
 identical on both sides of the merge. It is a Windows-side gap of a scenario that spells its expectations
 with the separator of the other side, named here as a known failure and left out of this change's scope.
+
+## Measured on 2026-11-23 for the table the tools over there fill (M18, Linux half — never run there)
+
+The specification is the README paragraph *Over there the same table is filled by the tools that will do the
+work*, amended the same day with the record-cannot-re-add rule, the two note sentences and the device gate.
+**No Linux machine was available**, so nothing below was run over there — what was measured is the *rule*,
+here, because the parse, the switch gate, the builder, the alias table and the path search all live
+cross-platform in `src\fsformat\mkfs.rs` and are driven against **usage texts written down in the tests**:
+
+- Three fixture shapes, one per family of tool: dosfstools-style short flags with an uppercase placeholder
+  (`-s SECTORS` takes a value, `-c` stands alone), ntfs-3g-style comma-shared spellings (`-Q, --quick`), and
+  exfatprogs-style values riding on the long spelling (`--byte-align=N`). The ntfs fixture's `-s, --size`
+  line spells **no placeholder**, and the parse reads it as a bare switch exactly as that text spells it —
+  the reading follows the tool, not the other tool's habit with the same letters.
+- Malformed and adversarial usage text degrades to **no rows**, never to an invented switch: a bare `-`, a
+  line's `--`, a dangling `-x-`, prose after a flag, and a usage that only explains itself each name nothing.
+- The aliases are bare switches only. A value switch names its unit in the tool's own words — `mkfs.fat -s`
+  counts sectors per cluster while `mkfs.ntfs -s` counts whole clusters — and **no unit has been read from
+  a tool over there**, so no value row stands there until one is measured. The inverted flags (`mkfs.fat
+  -c` checks bad clusters, `mkfs.exfat -f` formats full) are carried by the **absence** of the tick: the
+  quick tick is those tools' own default. Every built command passes the guard built from the same rows.
+- The gate over there answers in order — program, named device, table alias, **device exists**, tool present
+  — and the third question's sentence, *`<device> is no device this machine has to format`*, stands before
+  any probe of what the machine has installed. That is what makes the scenario's `!unix` acceptance pair
+  (`wait-dialog is no device this machine has`) answer the same on every Linux machine, and it is why the
+  scenario rows that depend on a tool the machine may or may not have are tagged `!win`, while the two
+  rows no usage can ever carry (`log-size = none`, `encryption = none`) are held on **both** sides — the
+  table names no alias for either, unit-tested over every file system.
+- Still unverified there, and named as such: which of `--help`/`-h` a real tool answers, which tools a real
+  machine has and in which of the searched folders, every byte a real `mkfs` prints, the rows the window
+  really shows, the note label (`mkfs-note`) over there, the executable-bit rule, and the `pkexec` run.
+
+Here, on 2026-11-23, the change left: `fsformat` **127 passed / 0 failed** (the six `mkfs` tests and the
+note-pair test among them), the whole lib **450 passed / 2 failed** with the same two Linux-shaped
+assertions this file already names (`terminals_debian_and_others`, `admin_tools_are_found_in_sbin` —
+neither file touches `fsformat`, and both feed colon-separated paths into `split_paths`, which splits by
+this machine's separator), `clippy --release --lib --bins` at **52 / 121 warnings, identical to the
+`git archive HEAD` baseline** built in `C:\fbhead` — zero new findings — and serially green: the
+`renaming_and_formatting_a_volume` scenario (retagged, Windows story unchanged), `drives_page`,
+`drives_in_the_side_panel`, `unmounted_drives_in_the_side_panel`, plus `source_rules` 3, `win_startup` 2
+and `helper_lifetime` 2.
