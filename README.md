@@ -152,6 +152,24 @@ crates the build needs (`install.sh` counts them with `cargo tree` and says
 (downloading, setting up Rust, the archive helper, installing) pulse under their name. A
 build that goes on from an earlier one is not counted; its bar pulses.
 
+**A running failBrauwser is replaced by the new one and comes back where it stood.** When an
+update finishes — through *Help → Check for Updates*, through `install.sh`, or through
+`install.ps1` — every running instance is closed first: on Linux by the instance's own quit
+protocol, on Windows by closing each of its windows and then ending the background instance a
+keep-running setting holds (a quit relayed through the app id does not arrive on Windows, where
+no session bus carries it). The new start is asked to **resume**: every window comes back with
+the tabs and locations it had, and every copy job that was still running **continues where its
+journal left off**. The journal is written *while the job runs*, one entry per file it has
+finished plus the conflict decisions the job already made, so finished files are never copied a
+second time and the one file that was mid-write when the instance closed is copied again whole —
+a half-written file is never trusted. A crash loses no more than that one file, exactly like a
+close does. Resume is asked for by the start (`--resume`), never assumed: a plain start opens
+what it always opened — home, or the folders its command line names — and the session and the
+journals wait for the start that asks. A session file or a journal that cannot be read is
+ignored rather than guessed at: no window invented from broken words, no job invented from a
+broken plan. Undo covers the steps the running job itself took: across a resume, the steps from
+before the close are reported, not silently undone from the other side of a restart.
+
 What a build makes is kept for the next one, in `~/.cache/failbrauwser`, which may be deleted
 at any time. The **archive helper** is kept with a hash of its sources (the helper's, the
 vendored library's and the Makefile): while they are unchanged, `install.sh` takes it as it is
