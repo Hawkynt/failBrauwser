@@ -28,6 +28,11 @@ pub const UNICON: &str = "--remove-device-icon";
 /// argument of the format act that is no switch, because `/V:` answers *invalid parameter* for a value
 /// holding a space (measured; README). The run writes that name itself once the format has worked.
 pub const NAME: &str = "--volume-name";
+/// The flag telling a format run to mark the new root so that the files added afterwards are encrypted —
+/// the one thing this machine's format tool names no switch for. Like [`NAME`] it is no switch, and it is
+/// taken out of the list before the tool starts; the run asks this machine's own encryption tool for the
+/// mark once the format answered success (README: *Formatting a volume*).
+pub const ENCRYPT: &str = "--encrypt-root";
 /// The flag naming the file the privileged run writes its answer into.
 pub const OUTCOME: &str = "--outcome";
 /// The seam `src\links\helper.rs` already uses: it names another program to start this one through, so a
@@ -112,7 +117,8 @@ pub fn format(volume: &Volume, fs: FileSystem, chosen: &[(FormatOption, Value)])
     #[cfg(windows)]
     let arguments = {
         let Some(target) = Target::of(volume) else { return Err("This volume has no drive letter to format.".into()) };
-        carry_name(format_argv(target, fs, chosen)?, fs, chosen)?
+        let arguments = carry_name(format_argv(target, fs, chosen)?, fs, chosen)?;
+        carry_mark(arguments, chosen)?
     };
     #[cfg(not(windows))]
     let arguments = {
@@ -155,6 +161,24 @@ fn carry_name(arguments: Vec<String>, fs: FileSystem, chosen: &[(FormatOption, V
     let mut carried = arguments;
     carried.extend([NAME.into(), label]);
     Ok(carried)
+}
+
+/// The command of a format with the encryption mark asked for. One flag names it, because the mark is no
+/// switch of the format tool; a page that did not ask for it contributes nothing at all, so nothing is ever
+/// marked without being asked.
+fn carry_mark(arguments: Vec<String>, chosen: &[(FormatOption, Value)]) -> Result<Vec<String>, String> {
+    let mut carried = arguments;
+    if chosen.iter().any(|(option, value)| *option == FormatOption::Encryption && *value == Value::On) { carried.push(ENCRYPT.into()); }
+    Ok(carried)
+}
+
+/// What the mark is asked of, and how: this machine's own encryption tool, the root spelled **with its
+/// trailing backslash**. Measured 2026-11-23, that spelling is what marks the folder itself — answering
+/// *the directory is set up to encrypt new files* — while the same path without it was read as a name
+/// inside the folder above and refused as one.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn encryption_arguments(letter: char) -> [String; 2] {
+    ["/E".into(), format!("{}:\\", letter.to_ascii_uppercase())]
 }
 
 /// The command the Linux half runs: the `mkfs.<type>` program of the chosen file system and the volume it
@@ -391,7 +415,8 @@ fn write_label_as_admin(arguments: &[String]) -> Result<String, String> {
 /// arguments travelled through the machine's command line: a list naming no drive letter, or carrying
 /// anything that is no switch, never reaches the tool.
 fn run_format(arguments: &[String]) -> Result<String, String> {
-    let (command, named) = take_carried_name(arguments)?;
+    let (with_name, named) = take_carried_name(arguments)?;
+    let (command, mark) = take_carried_mark(&with_name)?;
     #[cfg(windows)]
     {
         if command.first().map(String::as_str).filter(|target| is_drive_letter(target)).is_none() {
@@ -402,12 +427,16 @@ fn run_format(arguments: &[String]) -> Result<String, String> {
         }
         // Asked by its own file name: a start without an extension gets `.exe` appended, and the tool on
         // this build is `format.com` (measured; docs\TOOL-STARTS.md).
-        let words = format_tool("format.com", &command)?;
+        let words = act_tool("format.com", &command)?;
+        let letter = command[0].as_bytes()[0] as char;
         let root = format!("{}:\\", command[0][..1].to_uppercase());
-        name_written_after(words, named.as_deref(), |label| crate::win::storage::set_label(&root, label).map(|()| format!("The volume's name is now {label}.")).map_err(|code| format!("Windows refused the new name (win32 {code}).")))
+        let words = name_written_after(words, named.as_deref(), |label| crate::win::storage::set_label(&root, label).map(|()| format!("The volume's name is now {label}.")).map_err(|code| format!("Windows refused the new name (win32 {code}).")))?;
+        if !mark { return Ok(words); }
+        Ok(mark_encrypted(words, letter))
     }
     #[cfg(not(windows))]
     {
+        if mark { return Err("no program this feature names writes an encryption mark over there, so the mark is not offered there".into()); }
         let Some(program) = command.first() else { return Err("No format command was given.".into()) };
         if !program.starts_with("mkfs.") || command.iter().skip(1).any(|argument| argument.starts_with('-')) { return Err(format!("{program:?} is not a format program this feature names.")); }
         let words = run_tool_as_read(&command)?;
@@ -432,6 +461,29 @@ fn take_carried_name(arguments: &[String]) -> Result<(Vec<String>, Option<String
     if label.chars().any(char::is_control) { return Err(format!("the name {NAME} carries holds a control character: {label:?}.")); }
     if arguments.iter().skip(at + 1).any(|argument| argument == NAME) { return Err(format!("{NAME} was named more than once.")); }
     Ok((arguments.iter().enumerate().filter(|(n, _)| *n != at && *n != at + 1).map(|(_, argument)| argument.clone()).collect(), Some(label.clone())))
+}
+
+/// The list the privileged run was handed, with the encryption flag taken out of it, and whether it stood
+/// there at all. The flag is no switch and never reaches a tool; a list naming it more than once is not a
+/// list this run built, so it is refused rather than obeyed twice, and its absence is an answer of its own —
+/// a format that was never asked for a mark marks nothing.
+fn take_carried_mark(arguments: &[String]) -> Result<(Vec<String>, bool), String> {
+    if arguments.iter().filter(|argument| **argument == ENCRYPT).count() > 1 { return Err(format!("{ENCRYPT} was named more than once.")); }
+    Ok((arguments.iter().filter(|argument| **argument != ENCRYPT).cloned().collect(), arguments.iter().any(|argument| argument == ENCRYPT)))
+}
+
+/// The mark that encrypts the files added afterwards, asked of this machine's own encryption tool inside the
+/// same privileged run, once the format answered success and once the name was written. Measured here on
+/// 2026-11-23: this machine's recovery policy holds an invalid recovery certificate, the tool answered
+/// status 1 with those words while a format beside it had already worked — so a refusal is told beside the
+/// words of the format that did work, never in place of them, and no words here claim a mark the tool did
+/// not answer. The tool's own words are the answer either way.
+#[cfg(windows)]
+fn mark_encrypted(words: String, letter: char) -> String {
+    match act_tool("cipher", &encryption_arguments(letter)) {
+        Ok(answer) => format!("{words}\n{answer}"),
+        Err(why) => format!("{words}\nThe volume was formatted; its new files were not marked to be encrypted: {why}"),
+    }
 }
 
 /// The name the run writes for itself, once the format answered success: this machine's own label call here,
@@ -460,10 +512,11 @@ fn is_drive_letter(text: &str) -> bool {
     bytes.len() == 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic()
 }
 
-/// The format tool, started and waited for here. Not a reading client on purpose: the client stays alive
-/// when this instance is killed, so a format is never cut in half by a window closing (docs\TOOL-STARTS.md).
+/// A tool this act asks work of, started and waited for here — the format itself and the encryption mark
+/// beside it. Not a reading client on purpose: the client stays alive when this instance is killed, so a
+/// format is never cut in half by a window closing (docs\TOOL-STARTS.md).
 #[cfg(windows)]
-fn format_tool(program: &str, arguments: &[String]) -> Result<String, String> {
+fn act_tool(program: &str, arguments: &[String]) -> Result<String, String> {
     let mut command = std::process::Command::new(program);
     command.args(arguments);
     // The rule every start of another program answers to: no console window of its own.
@@ -620,6 +673,35 @@ mod tests {
         // is the only place a format of this feature is measured, on the stick it names.
         #[cfg(not(windows))]
         assert!(run_format(&["mkfs.exfat".into(), "-f".into()]).unwrap_err().contains("is not a format program"), "an option over there is refused, not run");
+        // The mark travels as a flag of the act and is taken out before the tool exists; that it never
+        // reaches a command is the other test's claim. What this one holds is the guard's own rule: an
+        // argument that is no switch at all is refused before the tool is started.
+    }
+
+    /// The mark the format tool cannot make travels to the privileged run as one flag of its own, the way a
+    /// name that tool's switch refuses does, so the command that tool is started with stays switches alone.
+    /// And the step it becomes is the machine's own tool, on the root **with its trailing backslash** —
+    /// measured 2026-11-23, where the same path without it was read as a name inside the folder above.
+    #[test]
+    fn the_encryption_mark_travels_as_one_flag_of_the_act() {
+        let target = Target { letter: 'f', size: 64_160_400_896 };
+        let marked = [(VolumeName, Text("Samsung-64-GB".into())), (Encryption, On)];
+        assert_eq!(carry_mark(format_argv(target, FileSystem::Ntfs, &marked).unwrap(), &marked).unwrap(), vec!["F:", "/FS:NTFS", "/V:Samsung-64-GB", "/Y", ENCRYPT]);
+        let unmarked = [(VolumeName, Text("Samsung-64-GB".into())), (Encryption, Off)];
+        assert_eq!(carry_mark(format_argv(target, FileSystem::Ntfs, &unmarked).unwrap(), &unmarked).unwrap(), vec!["F:", "/FS:NTFS", "/V:Samsung-64-GB", "/Y"], "a mark nobody asked for is never carried");
+        assert_eq!(encryption_arguments('f'), ["/E".to_string(), "F:\\".to_string()], "the machine's own tool, named on the root itself");
+    }
+
+    /// The privileged run takes that flag out of the list before the tool exists and hands back whether the
+    /// mark was asked for; the flag twice is refused, and its absence is an answer rather than a guess.
+    #[test]
+    fn the_privileged_run_takes_the_mark_out_of_the_command() {
+        let (command, marked) = take_carried_mark(&["F:".into(), "/FS:NTFS".into(), "/Y".into(), ENCRYPT.into()]).unwrap();
+        assert_eq!(command, ["F:", "/FS:NTFS", "/Y"]);
+        assert!(marked);
+        let (command, marked) = take_carried_mark(&["F:".into(), "/Y".into()]).unwrap();
+        assert_eq!((command, marked), (vec!["F:".to_string(), "/Y".to_string()], false), "no flag is a no-mark, not a failure");
+        assert!(take_carried_mark(&[ENCRYPT.into(), "F:".into(), ENCRYPT.into()]).is_err(), "the flag once at most");
     }
 
     /// A name the tool's own switch refuses (measured: any name holding a space) travels to the privileged

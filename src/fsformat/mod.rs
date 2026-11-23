@@ -119,6 +119,10 @@ pub enum FormatOption {
     Quick,
     Overwrite,
     Compression,
+    /// The mark on a new NTFS root that encrypts the files added afterwards. The format tool names no
+    /// switch for it, so this option reaches no command: the privileged run asks this machine's own
+    /// encryption tool for it once the format worked (README: *Formatting a volume*).
+    Encryption,
     BiggerFileRecords,
     LogSize,
     ShortNames,
@@ -171,7 +175,7 @@ impl FormatOption {
     /// Every option, in the order the README table lists its rows.
     pub fn all() -> &'static [FormatOption] {
         use FormatOption::*;
-        &[VolumeName, AllocationUnit, Quick, Overwrite, Compression, BiggerFileRecords, LogSize, ShortNames, RepairLogs, Trim, DirectAccess, TransactionalNames, Integrity, DevDrive, Sha256, UdfRevision, UdfDuplicatedMetadata, DeviceIcon]
+        &[VolumeName, AllocationUnit, Quick, Overwrite, Compression, Encryption, BiggerFileRecords, LogSize, ShortNames, RepairLogs, Trim, DirectAccess, TransactionalNames, Integrity, DevDrive, Sha256, UdfRevision, UdfDuplicatedMetadata, DeviceIcon]
     }
 
     /// The row of the README's option table this option is.
@@ -183,6 +187,7 @@ impl FormatOption {
             Quick => "quick instead of full",
             Overwrite => "overwrite the whole volume first",
             Compression => "compress new files by default",
+            Encryption => "encrypt new files by default",
             BiggerFileRecords => "bigger file records",
             LogSize => "log size",
             ShortNames => "short (8.3) names",
@@ -232,6 +237,9 @@ impl FormatOption {
     /// such option.
     pub fn values(self, fs: FileSystem) -> Option<Values> {
         use FormatOption::*;
+        // The encryption mark answers its values by itself: it stands for NTFS alone and carries no switch
+        // of the format tool, because that tool names none (README: *Formatting a volume*).
+        if self == Encryption { return (fs == FileSystem::Ntfs).then_some(Values::Toggle); }
         if self != DeviceIcon && self.switches_for(fs).is_empty() { return None; }
         Some(match self {
             VolumeName => Values::Label,
@@ -256,6 +264,9 @@ impl FormatOption {
             UdfRevision => Values::States(&UDF_REVISIONS),
             UdfDuplicatedMetadata => Values::Toggle,
             DeviceIcon => Values::Nothing,
+            // Never reached: the mark answers its values of its own above, for NTFS alone. It is named here
+            // so that this table stays whole against the enum rather than leaning on a wildcard.
+            Encryption => Values::Toggle,
         })
     }
 
@@ -270,6 +281,7 @@ impl FormatOption {
             Quick => "quick",
             Overwrite => "overwrite",
             Compression => "compression",
+            Encryption => "encryption",
             BiggerFileRecords => "bigger-file-records",
             LogSize => "log-size",
             ShortNames => "short-names",
@@ -295,6 +307,7 @@ impl FormatOption {
             Quick => "Quick format",
             Overwrite => "Overwrite passes",
             Compression => "Compress new files by default",
+            Encryption => "Encrypt new files by default",
             BiggerFileRecords => "Bigger file records",
             LogSize => "Log size (kB)",
             ShortNames => "Short (8.3) names",
@@ -538,6 +551,13 @@ pub fn format_argv(target: Target, fs: FileSystem, chosen: &[(FormatOption, Valu
     for option in FormatOption::all() {
         if *option == FormatOption::DeviceIcon { continue; }
         let Some(value) = chosen.iter().find(|(o, _)| o == option).map(|(_, v)| v) else { continue };
+        if *option == FormatOption::Encryption {
+            // The mark reaches no command: this machine's format tool names no switch for it, so the
+            // privileged run asks the encryption tool for it after the format worked. A file system that
+            // has no such row is refused by that row's own name, whatever its control holds.
+            if fs != FileSystem::Ntfs { return Err(format!("{} has no {}", fs.word(), option.label().to_lowercase())); }
+            continue;
+        }
         let switches = option.switches_for(fs);
         if switches.is_empty() { return Err(format!("{} has no {}", fs.word(), option.label().to_lowercase())); }
         let switch = switches[0];
@@ -791,6 +811,28 @@ mod tests {
             assert_eq!(DeviceIcon.values(*fs), Some(Values::Nothing));
         }
         assert_eq!(format_argv(Target { letter: 'F', size: 64_160_400_896 }, FileSystem::ExFat, &[(DeviceIcon, On)]).unwrap(), vec!["F:", "/FS:exFAT", "/Y"]);
+    }
+
+    /// The tick in the README table's NTFS column of the encryption row is **the act's own step**: this
+    /// system's format tool names no switch for encryption at all, so the row stands for NTFS alone and
+    /// reaches no command.
+    #[test]
+    fn the_encryption_mark_is_ntfs_own_and_carries_no_switch_of_the_tool() {
+        for fs in FileSystem::all() {
+            assert!(Encryption.switches_for(*fs).is_empty(), "{} names no switch for encryption", fs.word());
+            assert_eq!(Encryption.values(*fs), (*fs == FileSystem::Ntfs).then_some(Values::Toggle), "{}: the row stands only where the mark can be made", fs.word());
+        }
+        assert_eq!(format_argv(Target { letter: 'f', size: 64_160_400_896 }, FileSystem::Ntfs, &[(Encryption, On)]).unwrap(), vec!["F:", "/FS:NTFS", "/Y"], "the mark reaches the act and never the tool");
+        let why = format_argv(Target { letter: 'f', size: 64_160_400_896 }, FileSystem::ExFat, &[(Encryption, On)]).unwrap_err();
+        assert!(why.contains("encrypt new files by default"), "{why}");
+    }
+
+    /// The compression row stops at a 4096-byte allocation unit because the format tool states that as its
+    /// own limit; the encryption mark has no such ceiling, because the tool that makes it names none.
+    #[test]
+    fn the_encryption_mark_holds_no_ceiling_the_compression_row_has() {
+        assert_eq!(format_argv(Target { letter: 'f', size: 64_160_400_896 }, FileSystem::Ntfs, &[(AllocationUnit, Bytes(8192)), (Encryption, On)]).unwrap(), vec!["F:", "/FS:NTFS", "/A:8192", "/Y"]);
+        assert!(format_argv(Target { letter: 'f', size: 64_160_400_896 }, FileSystem::Ntfs, &[(AllocationUnit, Bytes(8192)), (Compression, On)]).unwrap_err().contains("4096"));
     }
 
     #[test]
