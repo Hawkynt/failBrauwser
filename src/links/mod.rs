@@ -111,7 +111,8 @@ pub fn caps_windows(name: &str) -> FsCaps {
     }
 }
 
-/// What the filesystem holding `dir` can hold.
+/// What the filesystem holding `dir` can hold — nothing where `dir` is not there at all, since a folder
+/// that does not exist has no filesystem of its own to hold anything.
 pub fn caps_at(dir: &Path) -> FsCaps {
     #[cfg(unix)]
     {
@@ -126,6 +127,13 @@ pub fn caps_at(dir: &Path) -> FsCaps {
     }
     #[cfg(windows)]
     {
+        // A path that is not there names no file system: `GetVolumePathNameW` answers the volume *under*
+        // any path spelled on its drive, so a missing folder would otherwise be handed the caps of the
+        // volume it could have stood on. Over there the same path answers nothing, because `statfs` fails
+        // for it — measured here 2026-11-23, where the read of `/no/such/folder` said NTFS.
+        if dir.symlink_metadata().is_err() {
+            return FsCaps::default();
+        }
         caps_windows(&crate::links::make::volume_fs_name(dir).unwrap_or_default())
     }
     #[cfg(not(any(unix, windows)))]
