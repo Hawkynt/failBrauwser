@@ -97,7 +97,25 @@ pub fn show(w: &Rc<Window>, v: &Volume, usage: Option<Usage>, on_format: impl Fn
 /// The file systems the volume's own record names, or — where it names none, which is what a volume whose
 // query was refused answers — the offer this machine gives that volume.
 fn offer_of(v: &Volume) -> Vec<String> {
-    if v.supported_file_systems.is_empty() { failbrauwser::fsformat::offer(v) } else { v.supported_file_systems.clone() }
+    // The list is only ever narrowed over there, so the mutability belongs to that half alone.
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut list = if v.supported_file_systems.is_empty() { failbrauwser::fsformat::offer(v) } else { v.supported_file_systems.clone() };
+    // Over there the record says what the volume **is**, not what this machine could write: a file system no
+    // `mkfs.<type>` is named for leaves the dropdown here, because the act would refuse every choice of it
+    // anyway, and a dropdown that offers a refusal is not an offer (README: *Formatting a volume*).
+    #[cfg(not(windows))]
+    list.retain(|word| match FileSystem::parse(word) { Some(fs) => failbrauwser::fsformat::act::mkfs_program(fs).is_some(), None => true });
+    list
+}
+
+/// Where a row's values come from: over here the closed format table, over there the tool that will do the
+/// work — the same row names, a different source (README: *Over there the same table is filled by the tools
+/// that will do the work*).
+fn row_values(option: FormatOption, fs: FileSystem) -> Option<Values> {
+    #[cfg(windows)]
+    { option.values(fs) }
+    #[cfg(not(windows))]
+    { option.values_there(fs) }
 }
 
 /// The file system the window opens on: the one the volume holds now wherever this machine offers it for
@@ -282,7 +300,7 @@ impl Page {
             if matches!(option, FormatOption::VolumeName | FormatOption::DeviceIcon) {
                 continue;
             }
-            let Some(values) = option.values(fs) else { continue };
+            let Some(values) = row_values(*option, fs) else { continue };
             // The row goes to the grid its place says: in front of the line, or inside the section that
             // opens. Both hold the same table's rows and both answer to `carries`.
             let holder: &gtk::Grid = if option.in_sight() { &self.options } else { &self.more };
@@ -327,6 +345,15 @@ impl Page {
             control.widget().set_tooltip_text(Some(&hint(&values)));
             self.controls.borrow_mut().push((*option, values, control, label));
             if option.in_sight() { y += 1 } else { deep += 1 };
+        }
+        // Over there a tool that does not stand, or one that answers no readable usage, fills no row — and it
+        // tells which of the two beside the empty grid, in the README's own words, instead of leaving the page
+        // quietly blank. Over here the format table always answers, so this label never attaches.
+        #[cfg(not(windows))]
+        if let Some(text) = failbrauwser::fsformat::act::mkfs_note(fs) {
+            let l = words(&text, true);
+            l.set_widget_name("mkfs-note");
+            self.options.attach(&l, 0, y, 2, 1);
         }
         // Rows rebuilt after the window was shown arrive hidden, so they are shown here — a row that is not
         // seen is a row that cannot be chosen. Which of them this choice carries is decided next, and which

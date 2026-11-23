@@ -41,12 +41,14 @@ drives-menu Photos : Format…
 expect-format-text Everything on it is gone
 expect-format-button = off
 # The window opens on the file system the volume already holds, and shows only the options that one has a
-# switch for: NTFS has a compression row and FAT32 has none, while both have an allocation unit.
-expect-format-text Compress new files by default
-expect-format-text Allocation unit size
+# switch for: NTFS has a compression row and FAT32 has none, while both have an allocation unit. Over there
+# the rows come from that machine's tool, and which rows a tool names is the machine's answer — only the
+# tool-independent ones are asserted on both sides.
+!win expect-format-text Compress new files by default
+!win expect-format-text Allocation unit size
 format-set fs-choice = FAT32
 expect-no-format-text Compress new files by default
-expect-format-text Allocation unit size
+!win expect-format-text Allocation unit size
 format-set fs-choice = NTFS
 # Four choices answer without opening anything, and every other row of the table stands behind a section that
 # opens and closes: the log-size row and the encryption mark are there and hidden, and what a person clicks
@@ -54,22 +56,27 @@ format-set fs-choice = NTFS
 # hiding a section is no way of unchoosing what the act is handed. The encryption mark belongs to NTFS alone:
 # exFAT has no such row at all, since there is nothing there to mark (README: *Four choices stay in front of
 # you*, *Encryption is the one mark this system's format tool cannot make*).
+# Over there two rows stand outside this table's reach by rule rather than by machine: no tool over there
+# names a log-size switch, and the encryption mark is what no mkfs makes — those two answers are the same on
+# every machine there, and the name entry belongs to the act, so all three are held to.
 expect-format-row volume-name = shown
-expect-format-row allocation-unit = shown
-expect-format-row quick = shown
-expect-format-row log-size = hidden
-expect-format-row encryption = hidden
+!win expect-format-row allocation-unit = shown
+!win expect-format-row quick = shown
+!win expect-format-row log-size = hidden
+!win expect-format-row encryption = hidden
+!unix expect-format-row log-size = none
+!unix expect-format-row encryption = none
 format-advanced = on
-expect-format-row log-size = shown
-expect-format-row encryption = shown
-format-set log-size = 4096
+!win expect-format-row log-size = shown
+!win expect-format-row encryption = shown
+!win format-set log-size = 4096
 format-advanced = off
-expect-format-row log-size = hidden
-expect-format-value log-size = 4096
+!win expect-format-row log-size = hidden
+!win expect-format-value log-size = 4096
 format-set fs-choice = exFAT
 expect-format-row encryption = none
 expect-format-row compression = none
-expect-format-row allocation-unit = shown
+!win expect-format-row allocation-unit = shown
 format-set fs-choice = NTFS
 # The name the volume is called, and the shorter one it carries.
 format-set volume-name = Family Pictures of the summer holidays in 2026
@@ -82,11 +89,12 @@ format-set confirm-entry = /dev/fake-Photos
 expect-format-button = on
 # Quick is ticked from the start, and the tool states that `/Q` overrides the pass count, so the pass count
 # is no row at all while quick is ticked: it comes back when the tick goes away and goes again when it
-# returns. A row the choice does not carry answers nothing, so the act is never handed both at once.
+# returns. A row the choice does not carry answers nothing, so the act is never handed both at once. Whether
+# the quick row stands at all is the machine's answer over there, so the dance belongs to this side.
 expect-no-format-text Overwrite passes
-format-set quick = off
-expect-format-text Overwrite passes
-format-set quick = on
+!win format-set quick = off
+!win expect-format-text Overwrite passes
+!win format-set quick = on
 expect-no-format-text Overwrite passes
 # The device icon is a box of its own above the confirmation, not a row of the option grid: it contributes no
 # switch, because it arrives as the four files that carry it. The shape it draws is chosen from the nine, and
@@ -98,15 +106,17 @@ expect-format-text detected:
 format-set device-shape = msd
 format-set device-icon = on
 # Pressing it hands the choice to the act, which answers for a stand-in naming no drive: on Windows there
-# is no letter to format, and over there the options of the table belong to this system's tool. Neither
-# answer starts a tool of any kind, and the window closes either way.
+# is no letter to format, and over there the device the format would be written on is asked before this
+# machine's tools are — the stand-in's device stands on no machine, so the same words answer there on every
+# machine and no tool of any kind starts. The window closes either way.
 format-accept
 # The answer is the act's own words, told in a window: on Windows a stand-in naming no drive letter cannot
-# be formatted at all, and over there the switches of the table are this system's format tool's own words.
+# be formatted at all, and over there one naming a device this machine does not have is refused the same
+# way, in words that stand before any availability probe of the machine.
 !win wait-dialog This volume has no drive letter to format
-!unix wait-dialog the options of the format table belong to this system
+!unix wait-dialog is no device this machine has
 !win dialog-button This volume has no drive letter to format : Close
-!unix dialog-button the options of the format table belong to this system : Close
+!unix dialog-button is no device this machine has : Close
 expect-format-button = none
 # The properties window of the same volume answers again afterwards, and the two device-icon verbs are shut
 # for it: the act refuses this stand-in because it names no folder, and that refusal is why they are shut.
