@@ -383,9 +383,19 @@ mod tests {
         std::fs::write(&f, b"x").unwrap();
         let (before, _) = query().unwrap();
         trash(&f).unwrap();
-        let (after, _) = query().unwrap();
+        // The shell's count is eventually consistent: measured 2026-11-24 the fresh entry was missing from
+        // the query on two of five runs taken in the same instant it was trashed. The agreement this test
+        // names is between query and listing, not with the exact moment `trash` returns — so give the
+        // entry a bounded moment to appear in both before calling the halves out of agreement.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (mut after, mut seen) = (before, false);
+        while (after <= before || !seen) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            after = query().unwrap().0;
+            seen = list().unwrap().iter().any(|b| b.original == f);
+        }
         assert!(after > before, "the query count must include the fresh entry");
-        assert!(list().unwrap().iter().any(|b| b.original == f));
+        assert!(seen, "the listing must carry the fresh entry");
         delete(&list().unwrap().into_iter().find(|b| b.original == f).unwrap().path).unwrap();
     }
 }
