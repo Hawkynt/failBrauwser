@@ -6,10 +6,11 @@
 //! parameter that list does not fill, and the engine's own refusal words come back as the error, so the
 //! result window quotes the machine rather than a guess of ours.
 
-use windows::core::{BSTR, PCWSTR};
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+use windows::core::{BSTR, HRESULT, PCWSTR};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, EOAC_NONE, CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CoUninitialize, RPC_C_IMP_LEVEL_IMPERSONATE, RPC_C_AUTHN_LEVEL_CALL};
+use windows::Win32::System::Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE};
 use windows::Win32::System::Variant::{VT_BSTR, VT_I4, VARIANT, VariantClear};
-use windows::Win32::System::Wmi::{IWbemClassObject, IWbemContext, IWbemLocator, WbemLocator, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_GENERIC_FLAG_TYPE, WBEM_INFINITE};
+use windows::Win32::System::Wmi::{IWbemClassObject, IWbemContext, IWbemLocator, WbemLocator, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_GENERIC_FLAG_TYPE, WBEM_S_TIMEDOUT};
 
 /// One parameter of the engine method: the name it carries and the value it takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,17 +59,32 @@ pub fn format_volume(letter: char, fs_word: &str, allocation_unit: u32, full: bo
 fn ask_engine(letter: char, fs_word: &str, allocation_unit: u32, full: bool, trim: bool) -> Result<String, String> {
     let locator: IWbemLocator = unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) }.map_err(|e| format!("this machine's storage interface would not open: {e}"))?;
     let services = unsafe {
+        // Measured here on 2026-11-24: this machine's refusal of the walk never turned on the locale —
+        // empty and `MS_409` answered identically once the blanket rode, and both were refused without it.
         locator.ConnectServer(&BSTR::from("root\\Microsoft\\Windows\\Storage"), &BSTR::new(), &BSTR::new(), &BSTR::new(), 0, &BSTR::new(), None::<&IWbemContext>)
     }
     .map_err(|e| format!("this machine's storage namespace would not answer: {e}"))?;
+    // The client's identity has to ride the proxy: a raw WMI client that never sets the proxy blanket
+    // carries no impersonation level, and the provider host reads that as an anonymous caller —
+    // measured here on 2026-11-24 as its refusal 0x80041003 of the walk, while every client that sets
+    // the blanket (every shell tool) got the row from the very same query. Call-level authentication,
+    // impersonate level — the shape the shell tools use.
+    set_blanket(&services)?;
+    // The flags the shape of this call always had. Measured here on 2026-11-24: this machine's refusal
+    // (0x80041003) of the walk turned on the proxy blanket above and on nothing else — the same walk was
+    // refused with forward-only and without it, under both apartments, and answered with both once the
+    // blanket rode.
     let found = unsafe {
         services.ExecQuery(&BSTR::from("WQL"), &BSTR::from(volume_query(letter)), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>)
     }
     .map_err(|e| format!("the storage engine refused its own volume query: {e}"))?;
+    set_blanket(&found)?;
     let mut picked = [None];
     let mut fetched = 0u32;
-    let got = unsafe { found.Next(WBEM_INFINITE, &mut picked, &mut fetched as *mut u32) };
-    let failure = got.ok().err().map(|e| e.to_string());
+    // A bounded wait, measured necessity: an answered provider host returned its refusal of this very
+    // query on this machine, while a stuck one leaves `WBEM_INFINITE` waiting forever for the refusal.
+    let got = unsafe { found.Next(30_000, &mut picked, &mut fetched as *mut u32) };
+    let failure = next_failure(got.0);
     let Some(volume) = (failure.is_none() && fetched == 1).then(|| picked[0].take()).flatten() else {
         return Err(fetch_words(failure.as_deref(), letter));
     };
@@ -118,6 +134,27 @@ fn put(target: &IWbemClassObject, name: &str, argument: &Argument) -> Result<(),
     let written = unsafe { target.Put(PCWSTR(name.as_ptr()), 0, &value as *const VARIANT, 0) };
     unsafe { let _ = VariantClear(&mut value as *mut VARIANT); };
     written.map_err(|e| format!("the Format method of this volume refused the name {name:?}: {e}"))
+}
+
+/// The proxy blanket every shell tool carries and a raw client must set itself: call-level authentication
+/// on the machine's own account, and the client's identity handed on as impersonation level. Without it
+/// the provider host reads the caller as anonymous — measured here on 2026-11-24 as its refusal
+/// (0x80041003) of a query every blanket-carrying client answered in the same minute.
+fn set_blanket<P>(proxy: P) -> Result<(), String>
+where
+    P: windows::core::Param<windows::core::IUnknown>,
+{
+    unsafe { CoSetProxyBlanket(proxy, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, PCWSTR::null(), RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE) }.map_err(|e| format!("the machine's storage interface would not carry this program's identity: {e}"))
+}
+
+/// What one bounded step of the walk answered: `WBEM_S_TIMEDOUT` is named as a timeout, a
+/// failure-severity code is turned into the machine's own error words, and success-severity codes with
+/// no row left are left to [`fetch_words`] — which may honestly call the letter absent.
+fn next_failure(code: i32) -> Option<String> {
+    if code == WBEM_S_TIMEDOUT.0 {
+        return Some("it did not answer within 30 seconds — the machine's storage service may need its provider host restarted".into());
+    }
+    ((code as u32) & 0x8000_0000 != 0).then(|| windows::core::Error::from(HRESULT(code)).to_string())
 }
 
 /// The two ways the volume walk comes back without a volume: the machine refused the walk itself — told in
@@ -204,6 +241,18 @@ mod tests {
         let said = fetch_words(Some("Invalid query (0x80041010)"), 'f');
         assert!(said.contains("Invalid query (0x80041010)"), "the machine's own words ride along: {said}");
         assert!(!said.contains("names no volume"), "a refused query is never dressed as an absent volume: {said}");
+    }
+
+    /// A provider host that stopped answering was measured on this machine on 2026-11-24: the walk hung
+    /// forever under `WBEM_INFINITE` and with it the whole act. The answer is a bounded wait whose
+    /// timeout is named — never the success-severity code `WBEM_S_TIMEDOUT` falling through to *no volume
+    /// at that letter*, and never an infinite wait.
+    #[test]
+    fn a_walk_that_never_answers_is_named_and_not_taken_for_an_absent_volume() {
+        assert!(next_failure(WBEM_S_TIMEDOUT.0).is_some_and(|said| said.contains("30 seconds")));
+        assert_eq!(next_failure(0), None);
+        let said = next_failure(-2147217405i32).unwrap(); // 0x80041003 access denied
+        assert!(said.contains("0x80041003"), "the machine's own code rides along: {said}");
     }
 
     #[test]
