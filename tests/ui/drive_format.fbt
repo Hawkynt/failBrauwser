@@ -4,6 +4,10 @@
 # drive letter, so the act answers for it without any volume of this machine being touched and without a
 # consent dialog anywhere.
 fake-volume Photos = $T/photos : ntfs : NTFS,exFAT,FAT32
+# A second stand-in, named by the scenario and by nothing on this machine: a 64 GB stick whose size stands
+# past the format tool's measured band, so its FAT32 is offered by the machine's own engine alone (README:
+# the engine paragraph of *Formatting a volume*) and the page fills that choice from the engine's rows.
+fake-volume fat32stick = $T/fat32stick : exFAT : FAT32,exFAT : 64097484800
 # A stand-in disk image of this run's own, mounted later, so the two device-icon verbs have a volume that
 # names a folder: the folder it names is a folder of this run, and nothing of the machine's volumes is written.
 fake-image $T/backup.ntfs = $T/inside
@@ -125,6 +129,47 @@ expect-properties-button Format… = on
 expect-properties-button Create device icon… = off
 expect-properties-button Remove device icon = off
 properties-button Close
+# The 64 GB stand-in opens its format page from the same menu. FAT32 stands in its offer although no unit
+# the tool takes keeps this size inside the tool's own cluster band — past that band the machine's engine
+# carries it (README: the engine paragraph of *Formatting a volume*) — and the page fills that choice from
+# the engine's rows: only the allocation unit this machine answered the engine back with, and no overwrite
+# row at all even with quick unticked, because the engine names no parameter for it.
+wait-drive fat32stick
+drives-menu fat32stick : Format…
+format-set fs-choice = FAT32
+!win expect-format-row allocation-unit = shown
+!win format-set allocation-unit = 8192
+!win expect-format-value allocation-unit = 8192
+!win format-set quick = off
+!win expect-format-row overwrite = none
+!win expect-no-format-text Overwrite passes
+# The same stick holds a choice the tool's band does carry: exFAT answers with the tool's own unit list —
+# which has a 4096 the engine never named — and its overwrite row, inside the opened Advanced section,
+# stands once quick is unticked. Engine and tool are decided per choice, not per volume.
+!win format-set fs-choice = exFAT
+!win format-set allocation-unit = 4096
+!win expect-format-value allocation-unit = 4096
+!win format-advanced = on
+!win expect-format-row overwrite = hidden
+!win format-set quick = off
+!win expect-format-row overwrite = shown
+!win format-advanced = off
+!win format-set fs-choice = FAT32
+# The proposal standing beside the name entry can be cleared, and with it the words beside it: the act is
+# then handed no name at all, so this format writes no label — on the engine's path the name never rides in
+# the command either, it would be written after the format.
+!win expect-format-text the volume itself carries
+!win format-clear volume-name
+!win expect-no-format-text the volume itself carries
+# Pressing the engine-borne choice passes the offer gate and answers with the stand-in's own refusal: no
+# drive letter, no command, and therefore nothing the engine would be asked either.
+expect-format-button = off
+format-set confirm-entry = /dev/fake-fat32stick
+format-accept
+!win wait-dialog This volume has no drive letter to format
+!unix wait-dialog is no device this machine has
+!win dialog-button This volume has no drive letter to format : Close
+!unix dialog-button is no device this machine has : Close
 # The stand-in image is mounted through its file first, because a device icon needs a volume naming a folder.
 open $T
 select backup.ntfs

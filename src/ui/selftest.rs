@@ -17,11 +17,11 @@
 //! `shortcut-menu <entry> : <item>` (`Show Hidden Entry/<name>` for the submenu),
 //! `shortcut-drag <entry> > <before entry>`, `shortcut-drop <folder> > <before entry>`,
 //! `window-snapshot <png>`, `wait-error <text>`, `wait-dialog <text>`,
-//! `dialog-button <dialog text> : <button>`, `dialog-entry <dialog text> = <text>`, `expect-dialog-entry <dialog text> = <text>`, `wait-no-dialog <text>`, `properties-choose-app <desktop id>`, `clipboard-text <text>`, `batch-set <field> = <value>`, `dialog-set <dialog> : <field> = <value>`, `expect-dialog-label <dialog> : <text>`, `network-add-server`, `expect-batch-preview <a -> b | …>`, `expect-batch-status <text>`, `properties-button <label>`, `wait-properties-text <text>`, `properties-set <field> = <value>`, `expect-properties-button <label> = none|off|on`, `expect-format-button = none|off|on`, `format-set <field> = <value>`, `format-accept`, `format-advanced = on|off`, `expect-format-row <field> = shown|hidden|none`, `expect-format-value <field> = <text>`, `expect-format-text <text>`, `expect-no-format-text <text>`, `icon-set <field> = <value>`, `expect-icon-text <text>`, `expect-icon-button = none|off|on`, `icon-accept`, `expect-drive-picture <title> : <file name>|none`,
+//! `dialog-button <dialog text> : <button>`, `dialog-entry <dialog text> = <text>`, `expect-dialog-entry <dialog text> = <text>`, `wait-no-dialog <text>`, `properties-choose-app <desktop id>`, `clipboard-text <text>`, `batch-set <field> = <value>`, `dialog-set <dialog> : <field> = <value>`, `expect-dialog-label <dialog> : <text>`, `network-add-server`, `expect-batch-preview <a -> b | …>`, `expect-batch-status <text>`, `properties-button <label>`, `wait-properties-text <text>`, `properties-set <field> = <value>`, `expect-properties-button <label> = none|off|on`, `expect-format-button = none|off|on`, `format-set <field> = <value>`, `format-clear <field>`, `format-accept`, `format-advanced = on|off`, `expect-format-row <field> = shown|hidden|none`, `expect-format-value <field> = <text>`, `expect-format-text <text>`, `expect-no-format-text <text>`, `icon-set <field> = <value>`, `expect-icon-text <text>`, `expect-icon-button = none|off|on`, `icon-accept`, `expect-drive-picture <title> : <file name>|none`,
 //! `expect-default-app <content type> = <desktop id>`, `fake-phone <name> = <folder>`,
 //! `wait-drive-text <title> : <text>`, `wait-no-drive-text <title> : <text>`,
 //! `drive-button <title> : <row text> : <button>`, `drives-menu <title> : <item>`, `expect-no-format-text <text>`, `expect-tabs <a | b>`, `expect-title <text>`,
-//! `fake-share <folder>`, `fake-image <file> = <folder>`, `fake-volume <label> = <folder> : <file system> [: <offer, …>]`, `sleep-begin`, `sleep-end`, `expect-menu-item <label>`, `wait-compare-rows <rows>`, `wait-duplicates <n>`, `setenv NAME=value`, `wait-update-checked`, `expect-update-status <text>`, `wait-update-progress <text> @ <percent>`, `update-choose <release|source>`, `update-start`, `wait-update-done`, `run <command>`, `wait-file-text <path> = <text>`, `wait-chooser`, `chooser-open <folder>`, `chooser-select <a | b>`, `expect-chooser-rows <a | b>`, `chooser-name <text>`, `chooser-filter <n>`, `chooser-accept`, `chooser-cancel`, `chooser-activate`, `expect-duplicate-group <*kept | …>`, `duplicate-keep <name>`, `duplicate-click <delete|skip|previous>`, `compare-show-identical <on|off>`, `compare-copy <left|right>`, `close-compare`, `expect-no-menu-item <label>`, `expect-file-mode <path> = <octal>`, `fake-job <seconds> <MB>`, `wait-progress-chart <points>`, `expect-progress-text <text>`, `progress-snapshot <png>`,
+//! `fake-share <folder>`, `fake-image <file> = <folder>`, `fake-volume <label> = <folder> : <file system> [: <offer, …> [: <bytes>]]`, `sleep-begin`, `sleep-end`, `expect-menu-item <label>`, `wait-compare-rows <rows>`, `wait-duplicates <n>`, `setenv NAME=value`, `wait-update-checked`, `expect-update-status <text>`, `wait-update-progress <text> @ <percent>`, `update-choose <release|source>`, `update-start`, `wait-update-done`, `run <command>`, `wait-file-text <path> = <text>`, `wait-chooser`, `chooser-open <folder>`, `chooser-select <a | b>`, `expect-chooser-rows <a | b>`, `chooser-name <text>`, `chooser-filter <n>`, `chooser-accept`, `chooser-cancel`, `chooser-activate`, `expect-duplicate-group <*kept | …>`, `duplicate-keep <name>`, `duplicate-click <delete|skip|previous>`, `compare-show-identical <on|off>`, `compare-copy <left|right>`, `close-compare`, `expect-no-menu-item <label>`, `expect-file-mode <path> = <octal>`, `fake-job <seconds> <MB>`, `wait-progress-chart <points>`, `expect-progress-text <text>`, `progress-snapshot <png>`,
 //! `expect-network-subtitle <row> = <text>`, `wait-side-drive <name> : <place>`, `wait-no-side-drive <name>`, `expect-no-side-drive-at <path>`,
 //! `side-drive-click <name> : <place>`, `side-drive-menu <name> : <place> : <item>`,
 //! the Git steps of `git/testing.rs`,
@@ -603,6 +603,14 @@ fn run_step(r: &mut Runner, step: &str) -> Result<(), String> {
             let (name, value) = arg.split_once(" = ").map(|(n, v)| (n.trim(), v)).ok_or("usage: format-set <field> = <value>")?;
             let d = format_dialog().ok_or("no Format dialog")?;
             set_field(&find_named(d.upcast_ref(), name).ok_or("no such field")?, value)?;
+        }
+        "format-clear" => {
+            // format-clear <field name>: empties an entry of the open Format dialog. The name entry arrives
+            // pre-filled with a proposal, and an empty *value* of `format-set` cannot be spelled — a script
+            // line is trimmed — so emptying it is a verb of its own.
+            let d = format_dialog().ok_or("no Format dialog")?;
+            let w = find_named(d.upcast_ref(), arg.trim()).ok_or("no such field")?;
+            w.downcast_ref::<gtk::Entry>().ok_or("that field cannot be cleared")?.set_text("");
         }
         "expect-format-text" => {
             // expect-format-text <text>: a label the open Format dialog shows holds these words.
@@ -1496,13 +1504,16 @@ fn run_step(r: &mut Runner, step: &str) -> Result<(), String> {
             super::drives::add_fake(label.trim(), PathBuf::from(dir.trim()), pass, lvm);
         }
         "fake-volume" => {
-            // fake-volume <label> = <folder> : <file system> [: <offer, …>]: a volume whose file system and
-            // whose format offer are the scenario's own words, so the format window is driven over a
-            // stand-in and never over a volume this machine actually holds.
-            let (label, rest) = arg.split_once(" = ").ok_or("usage: fake-volume <label> = <folder> : <file system> [: <offer, …>]")?;
-            let (dir, tail) = rest.split_once(" : ").ok_or("usage: fake-volume <label> = <folder> : <file system> [: <offer, …>]")?;
-            let (fs, offer) = tail.split_once(" : ").map_or((tail, ""), |(f, o)| (f, o));
-            super::drives::add_fake_volume(label.trim(), PathBuf::from(dir.trim()), fs.trim(), offer.split(',').map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect());
+            // fake-volume <label> = <folder> : <file system> [: <offer, …> [: <bytes>]]: a volume whose file
+            // system, whose format offer and whose own size are the scenario's words, so the format window —
+            // including whether the tool's band or the engine carries a choice — is driven over a stand-in
+            // and never over a volume this machine actually holds.
+            let (label, rest) = arg.split_once(" = ").ok_or("usage: fake-volume <label> = <folder> : <file system> [: <offer, …> [: <bytes>]]")?;
+            let parts = rest.split(" : ").map(str::trim).collect::<Vec<_>>();
+            let (dir, fs) = (parts.first().filter(|s| !s.is_empty()).ok_or("usage: fake-volume <label> = <folder> : <file system> [: <offer, …> [: <bytes>]]")?, parts.get(1).filter(|s| !s.is_empty()).ok_or("a fake volume must name its file system")?);
+            let offer = parts.get(2).unwrap_or(&"");
+            let size = parts.get(3).filter(|s| !s.is_empty()).map(|s| s.parse::<u64>().map_err(|_| format!("{s:?} is no size in bytes"))).transpose()?.unwrap_or(0);
+            super::drives::add_fake_volume(label.trim(), PathBuf::from(dir.trim()), fs, offer.split(',').map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect(), size);
         }
         "fake-host" => {
             // fake-host <name> = <share>:<folder>, … [: <password>]: a computer on the network

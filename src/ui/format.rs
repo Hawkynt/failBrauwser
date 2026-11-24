@@ -110,12 +110,14 @@ fn offer_of(v: &Volume) -> Vec<String> {
 
 /// Where a row's values come from: over here the closed format table, over there the tool that will do the
 /// work — the same row names, a different source (README: *Over there the same table is filled by the tools
-/// that will do the work*).
-fn row_values(option: FormatOption, fs: FileSystem) -> Option<Values> {
+/// that will do the work*). Where this volume's copy of this file system stands past the tool's band and the
+/// machine's engine carries it, the engine's own parameters answer the rows (README: the engine paragraph of
+/// *Formatting a volume*).
+fn row_values(option: FormatOption, fs: FileSystem, engine: bool) -> Option<Values> {
     #[cfg(windows)]
-    { option.values(fs) }
+    { if engine { option.values_engine(fs) } else { option.values(fs) } }
     #[cfg(not(windows))]
-    { option.values_there(fs) }
+    { let _ = engine; option.values_there(fs) }
 }
 
 /// The file system the window opens on: the one the volume holds now wherever this machine offers it for
@@ -164,6 +166,9 @@ fn words(text: &str, warning: bool) -> gtk::Label {
 struct Page {
     /// The words that have to be typed before *Format* answers at all.
     wanted: String,
+    /// The size the offer narrowed itself against, kept because the rows of one file system are answered by
+    /// the engine or by the tool depending on it — and the file system can still change in this window.
+    size: u64,
     grid: gtk::Grid,
     chooser: gtk::ComboBoxText,
     /// The option rows the window keeps in front of a person, rebuilt whenever the file system changes.
@@ -272,7 +277,7 @@ impl Page {
 
         let button = gtk::Button::with_mnemonic("_Format");
 
-        Page { wanted, grid, chooser, options, more, name, carried, typed, icon, shape, button, controls: RefCell::new(Vec::new()) }
+        Page { wanted, size: if v.size > 0 { v.size } else { v.drive_size }, grid, chooser, options, more, name, carried, typed, icon, shape, button, controls: RefCell::new(Vec::new()) }
     }
 
     /// The file system the dropdown names, or nothing where it names none.
@@ -292,6 +297,7 @@ impl Page {
         }
         self.controls.borrow_mut().clear();
         let Some(fs) = self.chosen() else { return };
+        let engine = fs.via_engine(self.size);
         let (mut y, mut deep) = (0, 0);
         for option in FormatOption::all() {
             // The name has an entry of its own, and the device icon writes no switch at all — it arrives with
@@ -300,7 +306,7 @@ impl Page {
             if matches!(option, FormatOption::VolumeName | FormatOption::DeviceIcon) {
                 continue;
             }
-            let Some(values) = row_values(*option, fs) else { continue };
+            let Some(values) = row_values(*option, fs, engine) else { continue };
             // The row goes to the grid its place says: in front of the line, or inside the section that
             // opens. Both hold the same table's rows and both answer to `carries`.
             let holder: &gtk::Grid = if option.in_sight() { &self.options } else { &self.more };

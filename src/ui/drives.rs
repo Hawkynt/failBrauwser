@@ -61,6 +61,10 @@ struct FakeDrive {
     /// the scenario names them (`add_fake_volume`); a stand-in disk image names its own where it is built.
     fs: String,
     supported: Vec<String>,
+    /// The size the stand-in names for itself, which is what narrows the file-system offer and decides
+    /// whether a FAT32 rides the tool's band or the engine (README: the engine paragraph of *Formatting a
+    /// volume*); 0 leaves the base size every fake stick already had.
+    size: u64,
 }
 
 impl FakeDrive {
@@ -101,6 +105,7 @@ impl FakeDrive {
         let contents = |object: String, backing: String| Volume {
             device: format!("/dev/fake-{}", self.label),
             label: self.label.clone(),
+            size: if self.size > 0 { self.size } else { 8_000_000_000 },
             fs_type: self.fs.clone(),
             supported_file_systems: self.supported.clone(),
             mountable: true,
@@ -124,21 +129,21 @@ impl FakeDrive {
 
 /// A stand-in USB stick (self-test), not mounted; with a passphrase it is encrypted and locked.
 pub fn add_fake(label: &str, dir: PathBuf, passphrase: Option<String>, lvm: bool) {
-    FAKES.with(|f| f.borrow_mut().push(FakeDrive { label: label.into(), dir, image: None, passphrase, lvm, unlocked: false, mounted: false, fs: "ext4".into(), supported: Vec::new() }));
+    FAKES.with(|f| f.borrow_mut().push(FakeDrive { label: label.into(), dir, image: None, passphrase, lvm, unlocked: false, mounted: false, fs: "ext4".into(), supported: Vec::new(), size: 0 }));
     changed();
 }
 
 /// A stand-in disk image (self-test): mounting it shows `dir`.
 pub fn add_fake_image(image: PathBuf, dir: PathBuf) {
     let label = image.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    FAKES.with(|f| f.borrow_mut().push(FakeDrive { label, dir, image: Some(image), passphrase: None, lvm: false, unlocked: false, mounted: false, fs: "ntfs".into(), supported: Vec::new() }));
+    FAKES.with(|f| f.borrow_mut().push(FakeDrive { label, dir, image: Some(image), passphrase: None, lvm: false, unlocked: false, mounted: false, fs: "ntfs".into(), supported: Vec::new(), size: 0 }));
 }
 
 /// A stand-in volume (self-test) whose file system and whose format offer are named by the scenario, so a
 /// format window can be driven over a volume this machine does not hold. It is never mounted, so no act of
 /// ours reaches a real volume through it: the act's own answer is what the scenario reads.
-pub fn add_fake_volume(label: &str, dir: PathBuf, fs: &str, supported: Vec<String>) {
-    FAKES.with(|f| f.borrow_mut().push(FakeDrive { label: label.into(), dir, image: None, passphrase: None, lvm: false, unlocked: false, mounted: false, fs: fs.into(), supported }));
+pub fn add_fake_volume(label: &str, dir: PathBuf, fs: &str, supported: Vec<String>, size: u64) {
+    FAKES.with(|f| f.borrow_mut().push(FakeDrive { label: label.into(), dir, image: None, passphrase: None, lvm: false, unlocked: false, mounted: false, fs: fs.into(), supported, size }));
     changed();
 }
 
