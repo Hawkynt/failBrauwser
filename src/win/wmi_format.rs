@@ -34,9 +34,11 @@ pub fn method_arguments(fs_word: &str, allocation_unit: u32, full: bool, trim: b
     arguments
 }
 
-/// The query that finds the volume of one drive letter in the storage namespace.
+/// The query that finds the volume of one drive letter in the storage namespace. The class names the
+/// letter **alone** — asked here on 2026-11-24, `DriveLetter = 'F:'` answers that there is no such
+/// comparison while `'F'` returns the row; the trailing colon belongs to the shell's display, not to WMI.
 fn volume_query(letter: char) -> String {
-    format!("SELECT * FROM MSFT_Volume WHERE DriveLetter = '{}:'", letter.to_ascii_uppercase())
+    format!("SELECT * FROM MSFT_Volume WHERE DriveLetter = '{}'", letter.to_ascii_uppercase())
 }
 
 /// Formats `letter` through the engine. `fs_word` is FAT32 — the engine half of this feature carries
@@ -172,9 +174,12 @@ mod tests {
         }
     }
 
+    /// Measured on 2026-11-24 against this machine's own namespace: `Get-CimInstance MSFT_Volume
+    /// -Filter "DriveLetter='F:'"` answers *the property is invalid* (0x80041031) while `'F'` returns the
+    /// row — the class stores the letter alone, and the colon is a display habit of the shell.
     #[test]
     fn the_query_asks_the_volume_of_the_letter_alone() {
-        assert_eq!(volume_query('f'), "SELECT * FROM MSFT_Volume WHERE DriveLetter = 'F:'");
+        assert_eq!(volume_query('f'), "SELECT * FROM MSFT_Volume WHERE DriveLetter = 'F'");
     }
 
     #[test]
