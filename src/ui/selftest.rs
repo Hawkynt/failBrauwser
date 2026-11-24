@@ -17,7 +17,7 @@
 //! `shortcut-menu <entry> : <item>` (`Show Hidden Entry/<name>` for the submenu),
 //! `shortcut-drag <entry> > <before entry>`, `shortcut-drop <folder> > <before entry>`,
 //! `window-snapshot <png>`, `wait-error <text>`, `wait-dialog <text>`,
-//! `dialog-button <dialog text> : <button>`, `dialog-entry <dialog text> = <text>`, `expect-dialog-entry <dialog text> = <text>`, `wait-no-dialog <text>`, `properties-choose-app <desktop id>`, `clipboard-text <text>`, `batch-set <field> = <value>`, `dialog-set <dialog> : <field> = <value>`, `expect-dialog-label <dialog> : <text>`, `network-add-server`, `expect-batch-preview <a -> b | …>`, `expect-batch-status <text>`, `properties-button <label>`, `wait-properties-text <text>`, `properties-set <field> = <value>`, `expect-properties-button <label> = none|off|on`, `expect-format-button = none|off|on`, `format-set <field> = <value>`, `format-clear <field>`, `format-accept`, `format-advanced = on|off`, `expect-format-row <field> = shown|hidden|none`, `expect-format-value <field> = <text>`, `expect-format-text <text>`, `expect-no-format-text <text>`, `icon-set <field> = <value>`, `expect-icon-text <text>`, `expect-icon-button = none|off|on`, `icon-accept`, `expect-drive-picture <title> : <file name>|none`,
+//! `wait-any-dialog`, `dialog-button <dialog text> : <button>`, `dialog-entry <dialog text> = <text>`, `expect-dialog-entry <dialog text> = <text>`, `wait-no-dialog <text>`, `properties-choose-app <desktop id>`, `clipboard-text <text>`, `batch-set <field> = <value>`, `dialog-set <dialog> : <field> = <value>`, `expect-dialog-label <dialog> : <text>`, `network-add-server`, `expect-batch-preview <a -> b | …>`, `expect-batch-status <text>`, `properties-button <label>`, `wait-properties-text <text>`, `properties-set <field> = <value>`, `expect-properties-button <label> = none|off|on`, `expect-format-button = none|off|on`, `format-set <field> = <value>`, `format-clear <field>`, `format-accept`, `format-advanced = on|off`, `expect-format-row <field> = shown|hidden|none`, `expect-format-value <field> = <text>`, `expect-format-text <text>`, `expect-no-format-text <text>`, `icon-set <field> = <value>`, `expect-icon-text <text>`, `expect-icon-button = none|off|on`, `icon-accept`, `expect-drive-picture <title> : <file name>|none`,
 //! `expect-default-app <content type> = <desktop id>`, `fake-phone <name> = <folder>`,
 //! `wait-drive-text <title> : <text>`, `wait-no-drive-text <title> : <text>`,
 //! `drive-button <title> : <row text> : <button>`, `drives-menu <title> : <item>`, `expect-no-format-text <text>`, `expect-tabs <a | b>`, `expect-title <text>`,
@@ -135,6 +135,13 @@ pub fn start(app: &Rc<AppCtx>, window: &Rc<Window>) {
     let runner = Rc::new(RefCell::new(Runner { steps, window: window.clone(), app: app.clone(), waiting: None, note: Default::default(), current: (0, String::new()) }));
     glib::timeout_add_local(Duration::from_millis(50), move || {
         let mut r = runner.borrow_mut();
+        // A destroyed window has no pane to wait on: `Window`'s destroy handler clears the panes to
+        // break their Rc cycles, and every later `current_pane` would abort the instance inside a C
+        // callback. The script's own window standing is a precondition of every step, so name it.
+        if r.window.panes().is_empty() {
+            let (line, _) = r.current;
+            fail(line, "the instance's window was destroyed while the script waited");
+        }
         if let Some((since, check)) = r.waiting.take() {
             match check(&r) {
                 Ok(true) => {}
@@ -499,6 +506,22 @@ fn run_step(r: &mut Runner, step: &str) -> Result<(), String> {
         "wait-dialog" => {
             let want = arg.to_string();
             wait(r, move |_| Ok(find_dialog(&want).is_some()));
+        }
+        "wait-any-dialog" => {
+            // wait-any-dialog: waits for any dialog at all, then prints every one's own words to stderr.
+            // It asserts no text; live driving of a real volume uses it as evidence for which words the
+            // act actually answered with when the expected window stays out of reach.
+            // The words are printed by the condition itself, on the first tick that shows one: `wait` only
+            // registers the condition and returns, so a dump after it would run before any tick ever came.
+            // The Format window standing while its act runs is not an answer, so it is left out by title.
+            wait(r, move |_| {
+                let dialogs: Vec<gtk::Dialog> = gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Dialog>().ok()).filter(|d| d.is_visible() && !d.title().is_some_and(|t| t.ends_with("— Format"))).collect();
+                for d in &dialogs {
+                    let said = d.downcast_ref::<gtk::MessageDialog>().and_then(|m| m.secondary_text().or_else(|| m.text())).unwrap_or_default();
+                    eprintln!("[dialog] title {:?} text {:?} labels {:?}", d.title(), said, label_texts(d.upcast_ref()));
+                }
+                Ok(!dialogs.is_empty())
+            });
         }
         "dialog-button" => {
             // dialog-button <dialog text> : <button label>
