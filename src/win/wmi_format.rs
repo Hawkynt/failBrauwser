@@ -68,8 +68,9 @@ fn ask_engine(letter: char, fs_word: &str, allocation_unit: u32, full: bool, tri
     let mut picked = [None];
     let mut fetched = 0u32;
     let got = unsafe { found.Next(WBEM_INFINITE, &mut picked, &mut fetched as *mut u32) };
-    let Some(volume) = (fetched == 1 && got.is_ok()).then(|| picked[0].take()).flatten() else {
-        return Err(format!("the storage engine names no volume at {}:", letter.to_ascii_uppercase()));
+    let failure = got.ok().err().map(|e| e.to_string());
+    let Some(volume) = (failure.is_none() && fetched == 1).then(|| picked[0].take()).flatten() else {
+        return Err(fetch_words(failure.as_deref(), letter));
     };
     let path = instance_path(&volume)?;
     let mut signature: Option<IWbemClassObject> = None;
@@ -117,6 +118,17 @@ fn put(target: &IWbemClassObject, name: &str, argument: &Argument) -> Result<(),
     let written = unsafe { target.Put(PCWSTR(name.as_ptr()), 0, &value as *const VARIANT, 0) };
     unsafe { let _ = VariantClear(&mut value as *mut VARIANT); };
     written.map_err(|e| format!("the Format method of this volume refused the name {name:?}: {e}"))
+}
+
+/// The two ways the volume walk comes back without a volume: the machine refused the walk itself — told in
+/// its own words, because a forward-only enumerator reports a bad query only when it is walked — or the
+/// letter truly names nothing. Only the second may call the volume absent.
+fn fetch_words(failure: Option<&str>, letter: char) -> String {
+    let letter = letter.to_ascii_uppercase();
+    match failure {
+        Some(code) => format!("the storage engine refused its own volume query at {letter}: {code}"),
+        None => format!("the storage engine names no volume at {letter}:"),
+    }
 }
 
 /// The engine's refusal is told in its own words: the out-parameters it answers with carry `ErrorCode` and
@@ -180,6 +192,18 @@ mod tests {
     #[test]
     fn the_query_asks_the_volume_of_the_letter_alone() {
         assert_eq!(volume_query('f'), "SELECT * FROM MSFT_Volume WHERE DriveLetter = 'F'");
+    }
+
+    /// A forward-only enumerator reports a refused query **late** — on the walk, not on the call — and an
+    /// earlier shape of this code folded that refusal into *no volume at that letter*. Measured against
+    /// this machine on 2026-11-24, the two causes answer differently, and the window must quote whichever
+    /// one spoke.
+    #[test]
+    fn the_empty_walk_names_whichever_half_of_the_walk_actually_failed() {
+        assert_eq!(fetch_words(None, 'f'), "the storage engine names no volume at F:");
+        let said = fetch_words(Some("Invalid query (0x80041010)"), 'f');
+        assert!(said.contains("Invalid query (0x80041010)"), "the machine's own words ride along: {said}");
+        assert!(!said.contains("names no volume"), "a refused query is never dressed as an absent volume: {said}");
     }
 
     #[test]
