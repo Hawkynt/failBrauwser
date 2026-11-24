@@ -120,7 +120,10 @@ pub fn format(volume: &Volume, fs: FileSystem, chosen: &[(FormatOption, Value)])
         let named = tool_file_systems().iter().map(|known| known.word().to_string()).collect::<Vec<_>>();
         if !accepted(volume, &named).contains(&fs) { return Err(format!("{} is not offered for “{}”.", fs.word(), volume.title())); }
         let Some(target) = Target::of(volume) else { return Err("This volume has no drive letter to format.".into()) };
-        let arguments = carry_name(format_argv(target, fs, chosen)?, fs, chosen)?;
+        // Past the tool's measured band the machine's own storage engine carries FAT32 (README: the engine
+        // paragraph of *Formatting a volume*), and it is asked with a list of its own closed set; the engine
+        // method takes no name parameter at all, so a chosen name always travels as the act's own argument.
+        let arguments = if fs.via_engine(target.size) { carry_engine_name(engine_format_arguments(volume, fs, chosen)?, fs, chosen)? } else { carry_name(format_argv(target, fs, chosen)?, fs, chosen)? };
         carry_mark(arguments, chosen)?
     };
     #[cfg(not(windows))]
@@ -452,10 +455,15 @@ fn run_format(arguments: &[String]) -> Result<String, String> {
     let (command, mark) = take_carried_mark(&with_name)?;
     #[cfg(windows)]
     {
-        guard_command(&command)?;
+        // The marker at the head of the switches is the act's own: it sends the privileged run to this
+        // machine's storage engine instead of to a tool (README: the engine paragraph of *Formatting a
+        // volume*), and each half is guarded by its own closed set.
+        let engine = command.get(1).map(String::as_str) == Some("/ENGINE");
+        if engine { guard_engine_command(&command)?; } else { guard_command(&command)?; }
         // Asked by its own file name: a start without an extension gets `.exe` appended, and the tool on
-        // this build is `format.com` (measured; docs\TOOL-STARTS.md).
-        let words = act_tool("format.com", &command)?;
+        // this build is `format.com` (measured; docs\TOOL-STARTS.md). The engine is no tool: the elevated
+        // self asks it directly, and the engine's answer is this run's answer.
+        let words = if engine { engine_run(&command)? } else { act_tool("format.com", &command)? };
         let letter = command[0].as_bytes()[0] as char;
         let root = format!("{}:\\", command[0][..1].to_uppercase());
         let words = name_written_after(words, named.as_deref(), |label| crate::win::storage::set_label(&root, label).map(|()| format!("The volume's name is now {label}.")).map_err(|code| format!("Windows refused the new name (win32 {code}).")))?;
@@ -541,6 +549,90 @@ fn option_answers(option: FormatOption, fs: FileSystem, argument: &str) -> bool 
         Some(Values::Label) => !rest.is_empty(),
         _ => false,
     }
+}
+
+/// The command of a format the machine's own storage engine will carry (README: the engine paragraph of
+/// *Formatting a volume*). `/ENGINE` is no switch of any tool: it names which half of the privileged run
+/// asks whom, and it is what the guard below reads the rest of the list against. Quick names nothing,
+/// because quick is the engine's own default, and only a full initialization names itself — as `/FULL`,
+/// the way the engine understands it, never as the tool's `/Q`. Only units this machine answered the
+/// engine back with are taken, and a volume the tool's own band still carries is refused here: the engine
+/// is never an alternative to the tool, only what that band cannot write.
+#[cfg(windows)]
+pub fn engine_format_arguments(volume: &Volume, fs: FileSystem, chosen: &[(FormatOption, Value)]) -> Result<Vec<String>, String> {
+    let Some(target) = Target::of(volume) else { return Err("This volume has no drive letter to format.".into()) };
+    if !fs.via_engine(target.size) { return Err(format!("the format tool's own band carries {} at {} bytes: the engine is asked only for what that band cannot write.", fs.word(), target.size)); }
+    let unit = match chosen.iter().find(|(option, _)| *option == FormatOption::AllocationUnit).map(|(_, value)| value) {
+        None => *fs.engine_allocation_units().first().ok_or_else(|| format!("the engine names no allocation unit for {}", fs.word()))?,
+        Some(Value::Bytes(unit)) if fs.engine_allocation_units().contains(unit) => *unit,
+        Some(Value::Bytes(unit)) => return Err(format!("this machine never answered the engine with a {unit}-byte unit for {}", fs.word())),
+        Some(value) => return Err(format!("{value:?} is no allocation unit the engine is asked with.")),
+    };
+    let mut command = vec![format!("{}:", target.letter.to_ascii_uppercase()), "/ENGINE".into(), format!("/FS:{}", fs.word()), format!("/A:{unit}")];
+    for (option, value) in chosen {
+        match (option, value) {
+            // The name rides with the act and the icon is the act's own second half: neither contributes a
+            // switch, because the engine method names no parameter for either.
+            (FormatOption::VolumeName | FormatOption::DeviceIcon | FormatOption::AllocationUnit, _) => {}
+            (FormatOption::Quick, Value::Off) => command.push("/FULL".into()),
+            (FormatOption::Quick, Value::On) => {}
+            (FormatOption::Trim, Value::Off) => command.push("/NoTrim".into()),
+            (FormatOption::Trim, Value::On) => {}
+            _ => return Err(format!("the storage engine names no parameter for {}", option.label())),
+        }
+    }
+    command.push("/Y".into());
+    Ok(command)
+}
+
+/// The engine list with **every** name the page chose: the engine method takes no name parameter — the
+/// closed set has no `FileSystemLabel` (README) — so a name never travels as a switch over there, and it
+/// rides as [`NAME`] for the run to write after the format worked, exactly the way a name the tool's own
+/// switch refuses does.
+#[cfg(windows)]
+fn carry_engine_name(arguments: Vec<String>, fs: FileSystem, chosen: &[(FormatOption, Value)]) -> Result<Vec<String>, String> {
+    let Some(plan) = super::chosen_plan(fs, chosen)? else { return Ok(arguments) };
+    if plan.label.is_empty() { return Ok(arguments); }
+    let mut carried = arguments;
+    carried.extend([NAME.into(), plan.label]);
+    Ok(carried)
+}
+
+/// The engine list, checked by the privileged run against the **engine's** closed set: the marker exactly
+/// once, FAT32 as the only file system word, exactly one allocation unit out of the units this machine
+/// answered the engine back with, `/FULL` and `/NoTrim` as the only bare switches of their rows, and `/Y`
+/// standing where every command of this feature leaves it. Like the tool guard this reads a list that
+/// travelled through the machine's command line into a run holding the administrator's rights, and anything
+/// else never reaches the engine.
+#[cfg(windows)]
+fn guard_engine_command(command: &[String]) -> Result<(), String> {
+    if command.first().map(String::as_str).filter(|target| is_drive_letter(target)).is_none() {
+        return Err(format!("The engine command must name the volume by its drive letter, and not {:?}.", command.first().map(String::as_str).unwrap_or_default()));
+    }
+    for argument in command.iter().skip(1) {
+        if !argument.starts_with('/') || argument.contains('"') || argument.chars().any(char::is_control) { return Err(format!("{argument:?} is no switch of the engine's closed set.")); }
+    }
+    if command.iter().filter(|argument| **argument == "/ENGINE").count() != 1 { return Err("The engine command must name the engine exactly once.".into()); }
+    let words: Vec<String> = command.iter().skip(1).filter(|argument| argument.starts_with("/FS:")).map(|argument| argument[4..].to_string()).collect();
+    if words != ["FAT32".to_string()] { return Err(format!("The engine command carries FAT32 and no other file system, and not {words:?}.")); }
+    if command.iter().filter(|argument| argument.starts_with("/A:")).count() != 1 { return Err("The engine command must name exactly one allocation unit.".into()); }
+    if !command.iter().any(|argument| argument == "/Y") { return Err("The engine command must carry /Y, the way every command of this feature does.".into()); }
+    for argument in command.iter().skip(1) {
+        if argument == "/ENGINE" || argument == "/Y" || argument.starts_with("/FS:") || argument == "/FULL" || argument == "/NoTrim" { continue; }
+        if argument.strip_prefix("/A:").is_some_and(|rest| rest.parse::<u32>().is_ok_and(|unit| FileSystem::Fat32.engine_allocation_units().contains(&unit))) { continue; }
+        return Err(format!("{argument:?} is no switch of the engine's closed set."));
+    }
+    Ok(())
+}
+
+/// The format the storage engine writes, asked through `src\win\wmi_format.rs` with exactly the parameters
+/// the guarded list names. What the engine answers — its words or its refusal — is the run's answer, in the
+/// engine's own words (README: the engine paragraph of *Formatting a volume*).
+#[cfg(windows)]
+fn engine_run(command: &[String]) -> Result<String, String> {
+    let letter = command[0].as_bytes()[0] as char;
+    let unit = command.iter().find_map(|argument| argument.strip_prefix("/A:")).and_then(|rest| rest.parse::<u32>().ok()).ok_or("The engine command names no allocation unit this machine answered the engine with.".to_string())?;
+    crate::win::wmi_format::format_volume(letter, "FAT32", unit, command.iter().any(|argument| argument == "/FULL"), !command.iter().any(|argument| argument == "/NoTrim"))
 }
 
 /// The list the privileged run was handed, with the encryption flag taken out of it, and whether it stood
@@ -1148,5 +1240,39 @@ mod tests {
         let (ok, text) = read_outcome(&std::fs::read_to_string(&outcome).expect("a refusal is answered into the outcome file too"));
         assert!(!ok && !text.is_empty(), "the refusal was answered as {ok} with {text:?}");
         let _ = std::fs::remove_file(&outcome);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn only_an_engine_command_of_the_engine_s_own_closed_set_reaches_the_engine() {
+        let good = ["F:", "/ENGINE", "/FS:FAT32", "/A:8192", "/FULL", "/NoTrim", "/Y"].map(String::from).to_vec();
+        guard_engine_command(&good).expect("the closed engine command stands");
+        let foreign: Vec<Vec<String>> = vec![
+            ["F:", "/ENGINE", "/FS:FAT32", "/Q", "/Y"].map(String::from).to_vec(),
+            ["F:", "/ENGINE", "/FS:FAT32", "/A:16384", "/Y"].map(String::from).to_vec(),
+            ["F:", "/ENGINE", "/FS:FAT32", "/A:512", "/Y"].map(String::from).to_vec(),
+            ["F:", "/ENGINE", "/FS:EXFAT", "/A:8192", "/Y"].map(String::from).to_vec(),
+            ["F:", "/ENGINE", "/FS:FAT32", "/P:1", "/Y"].map(String::from).to_vec(),
+            ["F:", "/ENGINE", "/ENGINE", "/FS:FAT32", "/Y"].map(String::from).to_vec(),
+            ["F:", "/FS:FAT32", "/A:8192", "/Y"].map(String::from).to_vec(),
+            ["F:", "/ENGINE", "/FS:FAT32", "/FS:FAT32", "/Y"].map(String::from).to_vec(),
+        ];
+        for list in foreign {
+            assert!(guard_engine_command(&list).is_err(), "{list:?} passed the engine guard");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn the_engine_command_names_quick_as_the_engine_understands_it_and_only_answered_units() {
+        let stick = Volume { device: "f:".into(), drive_size: 64_097_484_800, removable: true, ..Default::default() };
+        let quick = engine_format_arguments(&stick, FileSystem::Fat32, &[(FormatOption::AllocationUnit, Value::Bytes(8192)), (FormatOption::Quick, Value::On)]).unwrap();
+        assert_eq!(quick.join(" "), "F: /ENGINE /FS:FAT32 /A:8192 /Y", "quick is the engine's own default: it names nothing, and the tool's /Q never travels here");
+        let full = engine_format_arguments(&stick, FileSystem::Fat32, &[(FormatOption::AllocationUnit, Value::Bytes(8192)), (FormatOption::Quick, Value::Off), (FormatOption::Trim, Value::Off)]).unwrap();
+        assert_eq!(full.join(" "), "F: /ENGINE /FS:FAT32 /A:8192 /FULL /NoTrim /Y");
+        assert!(engine_format_arguments(&stick, FileSystem::Fat32, &[(FormatOption::AllocationUnit, Value::Bytes(16384))]).is_err(), "a unit this machine has not answered the engine with is refused before a command exists");
+        assert!(engine_format_arguments(&stick, FileSystem::Fat32, &[(FormatOption::Overwrite, Value::Count(1))]).is_err(), "the engine names no overwrite parameter");
+        assert!(engine_format_arguments(&stick, FileSystem::ExFat, &[]).is_err(), "only FAT32 rides the engine");
+        assert!(engine_format_arguments(&Volume { device: "f:".into(), drive_size: 30_000_000_000, ..Default::default() }, FileSystem::Fat32, &[]).is_err(), "a FAT32 the tool's own band carries never takes the engine path");
     }
 }

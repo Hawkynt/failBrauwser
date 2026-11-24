@@ -12,5 +12,6 @@ pub mod shelllink;
 pub mod sidname;
 pub mod storage;
 pub mod volume;
+pub mod wmi_format;
 pub mod wnet;
 pub mod xbuttons;

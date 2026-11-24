@@ -1,0 +1,185 @@
+//! One file system written by this machine's own storage engine rather than by `format`: the WMI
+//! `MSFT_Volume::Format` method, reached only from the privileged run (README: the engine paragraph of
+//! *Formatting a volume*). The engine is a Windows interface, not a program, so this starts nothing —
+//! the elevated self asks it directly. What the method is handed is decided by the pure
+//! [`method_arguments`] below, which tests hold to the closed set; the COM walk after it names no
+//! parameter that list does not fill, and the engine's own refusal words come back as the error, so the
+//! result window quotes the machine rather than a guess of ours.
+
+use windows::core::{BSTR, PCWSTR};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Variant::{VT_BSTR, VT_I4, VARIANT, VariantClear};
+use windows::Win32::System::Wmi::{IWbemClassObject, IWbemContext, IWbemLocator, WbemLocator, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_GENERIC_FLAG_TYPE, WBEM_INFINITE};
+
+/// One parameter of the engine method: the name it carries and the value it takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Argument {
+    Text(String),
+    Number(u32),
+}
+
+/// The whole parameter set the engine is asked with — the closed set of README. Quick is **not** in it:
+/// the engine's own default is quick, and only a full initialization names itself (`Full`). The volume's
+/// name never rides here either: it is written after the format, the way every FAT name is written here.
+/// `Force` is absent by this feature's own rule, and so is every parameter of a file system that stays
+/// with the tool.
+pub fn method_arguments(fs_word: &str, allocation_unit: u32, full: bool, trim: bool) -> Vec<(&'static str, Argument)> {
+    let mut arguments = vec![("FileSystem", Argument::Text(fs_word.to_string())), ("AllocationUnitSize", Argument::Number(allocation_unit))];
+    if full {
+        arguments.push(("Full", Argument::Number(1)));
+    }
+    if !trim {
+        arguments.push(("NoTrim", Argument::Number(1)));
+    }
+    arguments
+}
+
+/// The query that finds the volume of one drive letter in the storage namespace.
+fn volume_query(letter: char) -> String {
+    format!("SELECT * FROM MSFT_Volume WHERE DriveLetter = '{}:'", letter.to_ascii_uppercase())
+}
+
+/// Formats `letter` through the engine. `fs_word` is FAT32 — the engine half of this feature carries
+/// nothing else — and the arguments come from [`method_arguments`].
+pub fn format_volume(letter: char, fs_word: &str, allocation_unit: u32, full: bool, trim: bool) -> Result<String, String> {
+    if fs_word != "FAT32" {
+        return Err(format!("the storage engine half of this feature writes FAT32 and not {fs_word}."));
+    }
+    let apartment = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let answer = ask_engine(letter, fs_word, allocation_unit, full, trim);
+    if apartment {
+        unsafe { CoUninitialize() };
+    }
+    answer
+}
+
+fn ask_engine(letter: char, fs_word: &str, allocation_unit: u32, full: bool, trim: bool) -> Result<String, String> {
+    let locator: IWbemLocator = unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) }.map_err(|e| format!("this machine's storage interface would not open: {e}"))?;
+    let services = unsafe {
+        locator.ConnectServer(&BSTR::from("root\\Microsoft\\Windows\\Storage"), &BSTR::new(), &BSTR::new(), &BSTR::new(), 0, &BSTR::new(), None::<&IWbemContext>)
+    }
+    .map_err(|e| format!("this machine's storage namespace would not answer: {e}"))?;
+    let found = unsafe {
+        services.ExecQuery(&BSTR::from("WQL"), &BSTR::from(volume_query(letter)), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>)
+    }
+    .map_err(|e| format!("the storage engine refused its own volume query: {e}"))?;
+    let mut picked = [None];
+    let mut fetched = 0u32;
+    let got = unsafe { found.Next(WBEM_INFINITE, &mut picked, &mut fetched as *mut u32) };
+    let Some(volume) = (fetched == 1 && got.is_ok()).then(|| picked[0].take()).flatten() else {
+        return Err(format!("the storage engine names no volume at {}:", letter.to_ascii_uppercase()));
+    };
+    let path = instance_path(&volume)?;
+    let mut signature: Option<IWbemClassObject> = None;
+    let name = wide("Format");
+    unsafe { volume.GetMethod(PCWSTR(name.as_ptr()), 0, &mut signature as *mut Option<IWbemClassObject>, core::ptr::null_mut()) }.map_err(|e| format!("the storage engine names no Format method for this volume: {e}"))?;
+    let signature = signature.ok_or_else(|| "the Format method of this volume answers no parameter shape".to_string())?;
+    let arguments = unsafe { signature.SpawnInstance(0) }.map_err(|e| format!("the Format method of this volume would not take parameters: {e}"))?;
+    for (name, argument) in method_arguments(fs_word, allocation_unit, full, trim) {
+        put(&arguments, name, &argument)?;
+    }
+    let mut out = None;
+    let method = BSTR::from("Format");
+    let call = unsafe { services.ExecMethod(&path, &method, WBEM_GENERIC_FLAG_TYPE(0), None::<&IWbemContext>, &arguments, Some(&mut out as *mut Option<IWbemClassObject>), None) };
+    match call {
+        Ok(()) => Ok(format!("The storage engine wrote {} as {fs_word} with {allocation_unit}-byte allocation units.", letter.to_ascii_uppercase())),
+        Err(e) => Err(refused_words(out.as_ref(), &e.to_string())),
+    }
+}
+
+/// The instance path the method call is addressed at.
+fn instance_path(volume: &IWbemClassObject) -> Result<BSTR, String> {
+    let name = wide("__PATH");
+    let mut value = VARIANT::default();
+    let read = unsafe { volume.Get(PCWSTR(name.as_ptr()), 0, &mut value as *mut VARIANT, None, None) };
+    let path = read.is_ok().then(|| text(&value)).flatten();
+    unsafe { let _ = VariantClear(&mut value as *mut VARIANT); };
+    path.map(BSTR::from).ok_or_else(|| "this volume names no path to the storage engine.".into())
+}
+
+fn put(target: &IWbemClassObject, name: &str, argument: &Argument) -> Result<(), String> {
+    let name = wide(name);
+    let mut value = VARIANT::default();
+    unsafe {
+        match argument {
+            Argument::Text(text) => {
+                (*value.Anonymous.Anonymous).vt = VT_BSTR;
+                (*value.Anonymous.Anonymous).Anonymous.bstrVal = core::mem::ManuallyDrop::new(BSTR::from(text));
+            }
+            Argument::Number(number) => {
+                (*value.Anonymous.Anonymous).vt = VT_I4;
+                (*value.Anonymous.Anonymous).Anonymous.lVal = *number as i32;
+            }
+        }
+    }
+    let written = unsafe { target.Put(PCWSTR(name.as_ptr()), 0, &value as *const VARIANT, 0) };
+    unsafe { let _ = VariantClear(&mut value as *mut VARIANT); };
+    written.map_err(|e| format!("the Format method of this volume refused the name {name:?}: {e}"))
+}
+
+/// The engine's refusal is told in its own words: the out-parameters it answers with carry `ErrorCode` and
+/// `ErrorDescription` beside the call's own failure, and both are quoted rather than dressed up.
+fn refused_words(out: Option<&IWbemClassObject>, call: &str) -> String {
+    let Some(out) = out else { return format!("the storage engine refused the format: {call}") };
+    let code = read(out, "ErrorCode");
+    let description = read(out, "ErrorDescription");
+    match (code, description) {
+        (Some(code), Some(description)) => format!("the storage engine refused the format: {description} (code {code})"),
+        (Some(code), None) => format!("the storage engine refused the format, code {code}: {call}"),
+        (None, Some(description)) => format!("the storage engine refused the format: {description}"),
+        (None, None) => format!("the storage engine refused the format: {call}"),
+    }
+}
+
+fn read(object: &IWbemClassObject, name: &str) -> Option<String> {
+    let name = wide(name);
+    let mut value = VARIANT::default();
+    let read = unsafe { object.Get(PCWSTR(name.as_ptr()), 0, &mut value as *mut VARIANT, None, None) };
+    let answer = read.is_ok().then(|| text(&value)).flatten();
+    unsafe { let _ = VariantClear(&mut value as *mut VARIANT); };
+    answer
+}
+
+/// The two shapes this module reads back: the engine's words and its numbers.
+fn text(value: &VARIANT) -> Option<String> {
+    unsafe {
+        match value.Anonymous.Anonymous.vt {
+            VT_BSTR => Some(value.Anonymous.Anonymous.Anonymous.bstrVal.to_string()),
+            VT_I4 => Some(value.Anonymous.Anonymous.Anonymous.lVal.to_string()),
+            _ => None,
+        }
+    }
+}
+
+/// A name as the bindings ask for one: the vector outlives every call made with the borrow.
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(core::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_engine_is_asked_with_the_closed_set_and_nothing_else() {
+        let asked = method_arguments("FAT32", 8192, false, true);
+        assert_eq!(asked, vec![("FileSystem", Argument::Text("FAT32".into())), ("AllocationUnitSize", Argument::Number(8192))], "quick is the engine's own default and the name travels after the format");
+        let asked = method_arguments("FAT32", 8192, true, false);
+        assert!(asked.iter().any(|(name, _)| *name == "Full"), "a full initialization names itself");
+        assert!(asked.iter().any(|(name, _)| *name == "NoTrim"));
+        for forbidden in ["Force", "FileSystemLabel", "RunAsJob", "Compress", "SetIntegrityStreams", "ShortFileNameSupport", "UseLargeFRS", "DevDrive", "IsDAX"] {
+            assert!(!asked.iter().any(|(name, _)| *name == forbidden), "{forbidden} never rides to the engine");
+        }
+    }
+
+    #[test]
+    fn the_query_asks_the_volume_of_the_letter_alone() {
+        assert_eq!(volume_query('f'), "SELECT * FROM MSFT_Volume WHERE DriveLetter = 'F:'");
+    }
+
+    #[test]
+    fn the_engine_half_refuses_every_file_system_that_stays_with_the_tool() {
+        assert!(format_volume('f', "NTFS", 8192, false, true).is_err());
+        assert!(format_volume('f', "exFAT", 8192, false, true).is_err());
+    }
+}

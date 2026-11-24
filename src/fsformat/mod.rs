@@ -110,6 +110,33 @@ impl FileSystem {
     fn cluster_floor(self) -> Option<u64> {
         match self { FileSystem::Fat32 => Some(65_527), _ => None }
     }
+
+    /// Above this many bytes no allocation unit `format` takes writes FAT32 on this build: its stated
+    /// 4 177 917-cluster stop at the largest 8192-byte unit its parameter check reaches (both numbers
+    /// measured here, README: *Formatting a volume*).
+    pub fn tool_band_ceiling(self) -> u64 {
+        match self { FileSystem::Fat32 => 4_177_917 * 8192, _ => u64::MAX }
+    }
+
+    /// The size the storage engine's own documentation names as the FAT32 ceiling on this Windows —
+    /// **documentation, not a measurement here** (README carries both words); an engine that ever
+    /// answers otherwise is quoted in its own words.
+    pub fn engine_ceiling(self) -> u64 {
+        match self { FileSystem::Fat32 => 2_000_000_000_000, _ => 0 }
+    }
+
+    /// Whether this volume's copy of this file system is carried by the machine's storage engine rather
+    /// than by the tool: only FAT32, only past the tool's own band, only up to the size the engine's
+    /// documentation names.
+    pub fn via_engine(self, size: u64) -> bool {
+        self == FileSystem::Fat32 && size > self.tool_band_ceiling() && size <= self.engine_ceiling()
+    }
+
+    /// The allocation units the engine takes for this file system on this machine — only units this
+    /// machine has answered back with, never a list read off a document.
+    pub fn engine_allocation_units(self) -> &'static [u32] {
+        match self { FileSystem::Fat32 => &[8192], _ => &[] }
+    }
 }
 
 /// One knob of a format, item for item the README's option table.
@@ -283,6 +310,21 @@ impl FormatOption {
         mkfs::rows(fs).and_then(|rows| mkfs::aliased(&rows, self, fs)).map(|_| Values::Toggle)
     }
 
+    /// The values this knob answers on the **engine** path (README: the engine paragraph of *Formatting a
+    /// volume*): only rows the engine's own named parameters make it answer. The overwrite row disappears —
+    /// the engine names no parameter for it — and the mark stays with NTFS, which stays with the tool.
+    pub fn values_engine(self, fs: FileSystem) -> Option<Values> {
+        if fs != FileSystem::Fat32 { return None; }
+        match self {
+            FormatOption::VolumeName => Some(Values::Label),
+            FormatOption::AllocationUnit => (!fs.engine_allocation_units().is_empty()).then(|| Values::Sizes(fs.engine_allocation_units())),
+            FormatOption::Quick => Some(Values::Toggle),
+            FormatOption::Trim => Some(Values::InvertedToggle),
+            FormatOption::DeviceIcon => Some(Values::Nothing),
+            _ => None,
+        }
+    }
+
     /// The name the format window gives this option's control, which is also the name a scenario
     /// drives it by (`format-set allocation-unit = 4096`). Stable: a scenario names these, so a row
     /// renamed here is a scenario that stops answering, which is the point.
@@ -376,14 +418,14 @@ pub(crate) fn drive_letter(text: &str) -> Option<char> {
 /// The file systems to offer for one volume, out of the names the system or the format tool said this
 /// machine has. An empty answer means the machine refused to say, in which case every file system the
 /// installed tool names is what the window offers. A file system is left out when no allocation unit
-/// it accepts keeps this volume's cluster count inside the band the tool states, or when the volume is
-/// one that is refused outright.
+/// it accepts keeps this volume's cluster count inside the band the tool states **and** this machine's
+/// engine carries it no further (the engine half, README), or when the volume is one that is refused outright.
 pub fn accepted(volume: &Volume, offered: &[String]) -> Vec<FileSystem> {
     if refusal(volume).is_some() { return Vec::new(); }
     let size = if volume.size > 0 { volume.size } else { volume.drive_size };
     let named: Vec<FileSystem> = offered.iter().filter_map(|w| FileSystem::parse(w)).collect();
     let pool: Vec<FileSystem> = if named.is_empty() { FileSystem::all().to_vec() } else { named };
-    FileSystem::all().iter().copied().filter(|fs| pool.contains(fs) && fits(*fs, size)).collect()
+    FileSystem::all().iter().copied().filter(|fs| pool.contains(fs) && (fits(*fs, size) || fs.via_engine(size))).collect()
 }
 
 /// The offer of one volume in the words a window shows: the machine's answer narrowed to this volume,
@@ -1184,7 +1226,11 @@ mod tests {
     fn a_file_system_is_offered_only_where_this_volumes_size_fits_its_cluster_band() {
         let offered: Vec<String> = FileSystem::all().iter().map(|fs| fs.word().to_string()).collect();
         let names: Vec<&str> = accepted(&Volume { drive_size: 64_160_400_896, ..Default::default() }, &offered).iter().map(|fs| fs.word()).collect();
-        assert_eq!(names, ["exFAT", "NTFS", "ReFS", "UDF"], "FAT cannot hold 64 GB inside 65 526 clusters, and at any allocation unit this tool takes FAT32 needs more than its 4 177 917 of them");
+        // FAT32 stands on this list only because the engine carries it past the tool's band (README: the
+        // engine paragraph of *Formatting a volume*); no allocation unit the tool takes fits this size
+        // inside the 4 177 917 clusters its own words state as a stop, and FAT cannot hold 64 GB inside 65 526.
+        assert_eq!(names, ["FAT32", "exFAT", "NTFS", "ReFS", "UDF"]);
+        assert!(FileSystem::Fat32.via_engine(64_160_400_896) && !fits(FileSystem::Fat32, 64_160_400_896), "the offer of FAT32 here is the engine's and not the tool's");
         let names: Vec<&str> = accepted(&Volume { drive_size: 1_474_560, ..Default::default() }, &offered).iter().map(|fs| fs.word()).collect();
         assert!(names.contains(&"FAT") && !names.contains(&"FAT32"), "FAT32 needs more clusters than a floppy has: {names:?}");
         assert!(accepted(&Volume { drive_size: 1_000, ..Default::default() }, &offered).is_empty(), "a volume with no usable size offers nothing");
@@ -1274,5 +1320,34 @@ mod tests {
         assert_eq!(Target::of(&Volume { device: "/dev/sda1".into(), drive_size: 1, ..Default::default() }), None);
         assert!(holds_our_own_image(&Volume { device: "C:".into(), drive_size: 1, ..Default::default() }, std::path::Path::new("C:\\Programs\\failbrauwser\\bin\\failbrauwser.exe")));
         assert!(!holds_our_own_image(&Volume { device: "D:".into(), drive_size: 1, ..Default::default() }, std::path::Path::new("C:\\Programs\\failbrauwser\\bin\\failbrauwser.exe")));
+    }
+
+    #[test]
+    fn fat32_of_a_volume_past_the_tools_band_is_offered_by_the_engine_alone() {
+        // The two numbers of the line are the tool's own: 4 177 917 clusters at its largest accepted unit.
+        let line = 4_177_917 * 8192;
+        assert!(!FileSystem::Fat32.via_engine(line), "{line} bytes is still the tool's work, and nothing changes at the line itself");
+        assert!(FileSystem::Fat32.via_engine(line + 1));
+        assert!(!FileSystem::ExFat.via_engine(line + 1), "the engine half is FAT32's alone");
+        assert!(FileSystem::Fat32.via_engine(2_000_000_000_000), "up to the size the engine's documentation names");
+        assert!(!FileSystem::Fat32.via_engine(2_000_000_000_001), "past that the engine is promised no further");
+        let named = ["FAT", "FAT32", "exFAT", "NTFS"].iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let stick = Volume { drive_size: 64_097_484_800, removable: true, ..Default::default() };
+        assert!(accepted(&stick, &named).contains(&FileSystem::Fat32), "this very 64 GB stick, measured 2026-11-23 as FAT32 at 8192-byte clusters through the engine");
+        assert!(accepted(&Volume { drive_size: 30_000_000_000, removable: true, ..Default::default() }, &named).contains(&FileSystem::Fat32), "inside the tool's band nothing changed: that FAT32 goes through the tool");
+        assert!(!accepted(&Volume { drive_size: 2_000_000_000_001, removable: true, ..Default::default() }, &named).contains(&FileSystem::Fat32));
+    }
+
+    #[test]
+    fn the_engine_leaves_out_rows_it_names_no_parameter_for() {
+        assert_eq!(FormatOption::AllocationUnit.values_engine(FileSystem::Fat32), Some(Values::Sizes(&[8192])), "the one unit this machine has answered the engine back with so far");
+        assert_eq!(FormatOption::Quick.values_engine(FileSystem::Fat32), Some(Values::Toggle));
+        assert_eq!(FormatOption::Trim.values_engine(FileSystem::Fat32), Some(Values::InvertedToggle));
+        assert_eq!(FormatOption::VolumeName.values_engine(FileSystem::Fat32), Some(Values::Label));
+        assert_eq!(FormatOption::DeviceIcon.values_engine(FileSystem::Fat32), Some(Values::Nothing));
+        assert_eq!(FormatOption::Overwrite.values_engine(FileSystem::Fat32), None, "the engine names no overwrite parameter, so that row is taken away");
+        assert_eq!(FormatOption::Compression.values_engine(FileSystem::Fat32), None);
+        assert_eq!(FormatOption::Encryption.values_engine(FileSystem::Fat32), None, "the mark rides NTFS, and NTFS rides the tool");
+        assert_eq!(FormatOption::Quick.values_engine(FileSystem::Ntfs), None, "NTFS never rides the engine at all");
     }
 }
