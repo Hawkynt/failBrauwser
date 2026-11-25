@@ -89,9 +89,20 @@ fn ask_engine(letter: char, fs_word: &str, allocation_unit: u32, full: bool, tri
         return Err(fetch_words(failure.as_deref(), letter));
     };
     let path = instance_path(&volume)?;
+    // The Format signature comes from the CLASS, not from the volume row: measured here on 2026-11-25
+    // with a read-only probe (no Format call) at D: and F: alike, this machine's provider host answers
+    // `GetMethod` on the instance — on the walked one and on a freshly re-fetched one alike — with its
+    // method-not-supported refusal 0x8004101E, while the class object carries the method and its
+    // out-parameters. (The round of 2026-11-24 read the method off the instance successfully — the
+    // shared provider host admits it or refuses it depending on its own state, which is why a raw
+    // client asks the one place that answered on every round.) The call itself stays addressed at the
+    // volume's own path; only the parameter shape is taken from the class.
+    let mut class_object: Option<IWbemClassObject> = None;
+    unsafe { services.GetObject(&BSTR::from("MSFT_Volume"), WBEM_GENERIC_FLAG_TYPE(0), None::<&IWbemContext>, Some(&mut class_object as *mut Option<IWbemClassObject>), None) }.map_err(|e| format!("the storage engine would not show its own volume class: {e}"))?;
+    let class_object = class_object.ok_or_else(|| "the storage engine's volume class answers no object".to_string())?;
     let mut signature: Option<IWbemClassObject> = None;
     let name = wide("Format");
-    unsafe { volume.GetMethod(PCWSTR(name.as_ptr()), 0, &mut signature as *mut Option<IWbemClassObject>, core::ptr::null_mut()) }.map_err(|e| format!("the storage engine names no Format method for this volume: {e}"))?;
+    unsafe { class_object.GetMethod(PCWSTR(name.as_ptr()), 0, &mut signature as *mut Option<IWbemClassObject>, core::ptr::null_mut()) }.map_err(|e| format!("the storage engine's volume class names no Format method: {e}"))?;
     let signature = signature.ok_or_else(|| "the Format method of this volume answers no parameter shape".to_string())?;
     let arguments = unsafe { signature.SpawnInstance(0) }.map_err(|e| format!("the Format method of this volume would not take parameters: {e}"))?;
     for (name, argument) in method_arguments(fs_word, allocation_unit, full, trim) {
