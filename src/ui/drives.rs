@@ -1254,8 +1254,12 @@ fn format_volume(win: Weak<Window>, v: &Volume, fs: failbrauwser::fsformat::File
     glib::spawn_future_local(async move {
         let answer = gio::spawn_blocking(move || failbrauwser::fsformat::act::format(&vol, fs, &chosen)).await.map_err(|_| "the format run ended".to_string()).and_then(|r| r);
         set_busy(&key, false);
-        if let Err(e) = answer {
-            error(&win, "Cannot format the volume", &e);
+        match answer {
+            // The answer is the act's own words either way (README: *Formatting a volume* — the answer
+            // names the tool's words and the name written after it separately): a success that says
+            // nothing leaves the person staring at a quiet window, unsure whether the volume was written.
+            Ok(words) => notice(&win, "The volume is formatted", &words),
+            Err(e) => error(&win, "Cannot format the volume", &e),
         }
     });
 }
