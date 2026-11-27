@@ -3,12 +3,12 @@
 # checkout builds for x86_64-pc-windows-msvc on Linux and its tests run under Wine. Run again after the
 # pinned GTK stack changes (winpack/bootstrap-lock.txt); what is there already is kept.
 # Needs: rustup, clang, lld and llvm (clang-cl, lld-link, llvm-lib, llvm-dlltool, llvm-readobj, llvm-rc),
-# pkgconf, zstd, bsdtar, curl and wine. xwin downloads Microsoft's CRT and Windows SDK and accepts their
+# pkgconf, zstd, bsdtar and curl, and wine to run what it builds (without wine the build is set up alone). xwin downloads Microsoft's CRT and Windows SDK and accepts their
 # license in doing so (--accept-license), the same license Visual Studio's Build Tools come under.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 . "$repo/winpack/cross/env.sh"
-for tool in rustup clang-cl lld-link llvm-lib llvm-dlltool llvm-readobj llvm-rc pkgconf zstd bsdtar curl wine; do
+for tool in rustup clang-cl lld-link llvm-lib llvm-dlltool llvm-readobj llvm-rc pkgconf zstd bsdtar curl; do
   command -v "$tool" >/dev/null || { echo "setup.sh: $tool is missing" >&2; exit 1; }
 done
 case $FB_WINCROSS in *' '*) echo "setup.sh: FB_WINCROSS holds a space, which pkg-config cannot hand to cargo: $FB_WINCROSS" >&2; exit 1;; esac
@@ -38,8 +38,12 @@ done
 
 # 5. the Wine prefix, and the pixbuf loader cache written for this sysroot (install.ps1 does the same
 #    for an install): the one in the packages names the folders of the machine that built them
-wineboot -i >/dev/null 2>&1
-(cd "$FB_WINCROSS/sysroot/ucrt64/bin" && wine gdk-pixbuf-query-loaders.exe --update-cache >/dev/null 2>&1)
+if command -v wine >/dev/null; then
+  wineboot -i >/dev/null 2>&1
+  (cd "$FB_WINCROSS/sysroot/ucrt64/bin" && wine gdk-pixbuf-query-loaders.exe --update-cache >/dev/null 2>&1)
+else
+  echo "setup.sh: no wine here, so the build is set up and nothing it builds can be run" >&2
+fi
 
 # 6. git.exe for the version-control code (MinGit; its sh.exe does not start programs under Wine)
 if [ ! -x "$FB_WINCROSS/mingit/cmd/git.exe" ]; then

@@ -135,6 +135,8 @@ Artifactory's mirror of `repo.msys2.org`; point it at any reachable MSYS2 tree â
 plain build without packaging. Uninstalling is deleting that folder and the Start Menu entry.
 On Linux, `winpack/cross/setup.sh` and `winpack/cross/env.sh` build the same Windows program and
 run its tests under Wine (docs/WINDOWS.md: *Building on Linux, testing under Wine*).
+Every push and pull request is built for both systems without a single warning by
+`.github/workflows/ci.yml`, which also runs the tests that need no display and the archive helper's own.
 See [docs/WINDOWS.md](docs/WINDOWS.md) for the full picture of how the two systems line up.
 
 ### Updating
