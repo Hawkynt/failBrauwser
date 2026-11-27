@@ -189,8 +189,11 @@ fn a_drive_is_mounted_into_an_empty_folder_and_taken_out_again() {
 
 #[test]
 fn backup_mode_keeps_other_users_as_owners_of_files_and_links() {
-    // Subordinate uids (`/etc/subuid`) give the namespace more users than its root.
-    if !Command::new("unshare").args(["-r", "--map-auto", "true"]).status().is_ok_and(|s| s.success()) {
+    // Subordinate uids (`/etc/subuid`) give the namespace more users than its root — asked for by what
+    // the test needs of them, a file handed to another user, since a namespace can start with --map-auto
+    // and still map no one but its root (no newuidmap, or a policy that keeps the range out).
+    let probe = r#"f=$(mktemp) && chown 5:7 "$f"; r=$?; rm -f "$f"; exit $r"#;
+    if !Command::new("unshare").args(["-r", "--map-auto", "sh", "-c", probe]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()) {
         eprintln!("skipped: no subordinate uids here");
         return;
     }
