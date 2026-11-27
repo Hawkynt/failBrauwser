@@ -13,7 +13,8 @@
 #                                for GTK 3 applications
 #   ./install.sh --uninstall     remove what an install with the same options put in place
 #   ./install.sh --prebuilt      install the program from a release package (bin/, lib/) as is
-#   ./install.sh --reopen        open a window when done (Help > Check for Updates uses it)
+#   ./install.sh --reopen        open a window when done (Help > Check for Updates uses it); the
+#                                windows the running copy had open come back either way
 #   ./install.sh --deps-only     only set up what building needs (packages, Rust, .NET SDK)
 #
 # Building needs Rust (as new as rust-version in Cargo.toml), GTK 3's development files and a
@@ -404,6 +405,20 @@ else
 
 fi
 
+# The running copy is asked to close before its files are replaced: it writes down its windows
+# (and its copy jobs keep their journals) for the start at the end. The ask is bounded and ends
+# nothing: a copy that stays open is named, and nothing is replaced.
+SESSIONS="${XDG_DATA_HOME:-$HOME/.local/share}/failbrauwser/sessions"
+if [ -x "$BIN_DIR/failbrauwser" ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    say "Asking the running failBrauwser to close"
+    rc=0
+    "$BIN_DIR/failbrauwser" --quit || rc=$?
+    if [ "$rc" = 3 ]; then
+        echo "A running failBrauwser did not close; nothing was replaced. Close it and run this again." >&2
+        exit 1
+    fi
+fi
+
 say "Installing into $PREFIX"
 $SUDO install -Dm755 "$APP_BIN" "$BIN_DIR/failbrauwser"
 if [ -n "$HELPER" ]; then
@@ -487,8 +502,9 @@ OPTIONS_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/failbrauwser/install-options"
 mkdir -p "$(dirname "$OPTIONS_FILE")"
 echo "${KEPT[*]:-}" > "$OPTIONS_FILE"
 
-if [ "$REOPEN" = 1 ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-    (setsid "$BIN_DIR/failbrauwser" >/dev/null 2>&1 &)
+# The new version brings back the windows the closed copy wrote down and goes on with its jobs.
+if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && { [ "$REOPEN" = 1 ] || grep -qs '^window' "$SESSIONS"/* 2>/dev/null; }; then
+    (setsid "$BIN_DIR/failbrauwser" --resume >/dev/null 2>&1 &)
 fi
 
 say "Installed. Start it from your menu or run: failbrauwser"
