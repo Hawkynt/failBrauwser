@@ -317,11 +317,14 @@ mod tests {
         assert_ne!(bytes[and + and_row * (side - 1)] & 0x80, 0, "the corner where the shape is not is no hole in the mask");
         assert!(bytes[and..and + 6].iter().all(|b| *b == 0), "the band the words sit on is a hole");
         // The band sits at the bottom of the picture, which is where a device-independent bitmap starts, and
-        // its words are the lightest thing in it. So the palette holds a light entry — the ink colour — and the
-        // band's own rows use it: a band of one colour alone fails here however many colours the shape has.
-        let light = (0..palette).find(|&i| bytes[offset + 40 + i * 4 + 2] > 150).expect("no ink colour in the palette");
+        // its words are the lightest thing in it. So the band's own rows use light palette entries — the ink
+        // colour, or what the font's smoothing blends of it, which is all a font with thin strokes at this size
+        // leaves — and a band of one colour alone fails here however many colours the shape has.
+        let light = |i: u8| usize::from(i) < palette && bytes[offset + 40 + usize::from(i) * 4 + 2] > 150;
         let rows = side / 4; // the band's rows, which the file writes first
-        assert!(bytes[xor..xor + xor_row * rows].iter().any(|&i| usize::from(i) == light), "no word is drawn on the band");
+        let band = &bytes[xor..xor + xor_row * rows];
+        let reds: std::collections::BTreeSet<u8> = band.iter().filter(|&&i| usize::from(i) < palette).map(|&i| bytes[offset + 40 + usize::from(i) * 4 + 2]).collect();
+        assert!(band.iter().any(|&i| light(i)), "no word is drawn on the band: its red values are {reds:?}");
     }
 
     #[test]
