@@ -142,10 +142,12 @@ pub fn search_path(path: Option<&std::ffi::OsString>) -> Vec<PathBuf> {
 }
 
 /// Whether one of these folders holds `program` as a program — a file that stands, and on this kind of
-/// machine one anyone may run. A file without that mark is somebody's data with a program's name.
+/// machine one anyone may run. A file without that mark is somebody's data with a program's name. A link
+/// is followed: distributions ship most of the `mkfs.<type>` names as links to their tool (`mkfs.vfat` to
+/// `mkfs.fat`, `mkfs.ntfs` to `mkntfs`, `mkfs.udf` to `mkudffs`), and what runs is what the link names.
 pub fn holds(dirs: &[PathBuf], program: &str) -> bool {
     dirs.iter().any(|dir| {
-        let Ok(meta) = std::fs::symlink_metadata(dir.join(program)) else { return false };
+        let Ok(meta) = std::fs::metadata(dir.join(program)) else { return false };
         meta.is_file() && executable(&meta)
     })
 }
@@ -174,6 +176,11 @@ mod path_tests {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("the mark of a program");
         assert!(holds(&[here.path().to_path_buf()], "mkfs.fat"));
         assert!(!holds(&[here.path().to_path_buf()], "mkfs.ntfs"), "a name no folder holds is answered as absent");
+        // The name a distribution ships as a link to its tool is that tool, and a link to nothing is nothing.
+        std::os::unix::fs::symlink("mkfs.fat", here.path().join("mkfs.vfat")).expect("a link to the tool");
+        assert!(holds(&[here.path().to_path_buf()], "mkfs.vfat"), "mkfs.vfat as the link to mkfs.fat it is on most machines");
+        std::os::unix::fs::symlink("mkntfs", here.path().join("mkfs.ntfs")).expect("a link to a tool that is not there");
+        assert!(!holds(&[here.path().to_path_buf()], "mkfs.ntfs"), "a dangling link runs nothing");
     }
 
     #[test]
@@ -259,6 +266,15 @@ pub fn build(program: &str, fs: FileSystem, device: &str, rows: &[Row], chosen: 
         };
         if wants_flag { arguments.push(flag.to_string()); }
     }
+    // FAT32 is a size of FAT, and mkfs.vfat — the same program as mkfs.fat — otherwise picks the size by the
+    // volume's (FAT12 or FAT16 on a small one): the choice is passed through the -F its own usage names, or
+    // the format is refused instead of writing a file system that was not asked for.
+    if fs == FileSystem::Fat32 {
+        if !rows.iter().any(|row| row.names("-F") && row.takes_value) {
+            return Err(format!("{program}'s own usage names no -F, so it cannot be asked for FAT32 rather than the FAT size it picks itself."));
+        }
+        arguments.extend(["-F".to_string(), "32".to_string()]);
+    }
     arguments.push(device.to_string());
     Ok(arguments)
 }
@@ -276,6 +292,7 @@ mod tests {
         \t-b OFFSET\tSet the offset, in sectors, to the beginning\n\
         \t-c\tCheck the device for bad clusters\n\
         \t-C\tCreate the file TARGET of specified size\n\
+        \t-F SIZE\tSelect FAT size SIZE (12, 16 or 32)\n\
         \t-s SECTORS\tNumber of sectors per cluster\n\
         \t-S SIZE\tNumber of bytes per sector\n";
 
@@ -385,6 +402,10 @@ mod tests {
         assert_eq!(build("mkfs.ntfs", FileSystem::Ntfs, "/dev/sdb1", &ntfs, &[(Quick, Value::On)]).unwrap(), ["mkfs.ntfs", "-Q", "/dev/sdb1"]);
         assert_eq!(build("mkfs.ntfs", FileSystem::Ntfs, "/dev/sdb1", &ntfs, &[]).unwrap(), ["mkfs.ntfs", "/dev/sdb1"], "an unasked quick is no -Q");
         assert_eq!(build("mkfs.fat", FileSystem::Fat, "/dev/sdb1", &fat, &[(Quick, Value::On)]).unwrap(), ["mkfs.fat", "/dev/sdb1"], "quick needs nothing of mkfs.fat — it is that tool's own default");
+        let fat32 = build("mkfs.vfat", FileSystem::Fat32, "/dev/sdb1", &fat, &[(Quick, Value::On)]).unwrap();
+        assert_eq!(fat32, ["mkfs.vfat", "-F", "32", "/dev/sdb1"], "FAT32 is asked for, never left to the size the tool would pick");
+        assert!(guard(&fat32, &fat).is_ok(), "the -F the usage names passes the guard with its value");
+        assert!(build("mkfs.vfat", FileSystem::Fat32, "/dev/sdb1", &[], &[]).is_err(), "a usage that names no -F cannot be asked for FAT32");
         assert_eq!(build("mkfs.fat", FileSystem::Fat, "/dev/sdb1", &fat, &[]).unwrap(), ["mkfs.fat", "-c", "/dev/sdb1"], "a quick nobody left standing asks the bad-cluster check");
         assert_eq!(build("mkfs.exfat", FileSystem::ExFat, "/dev/sdb1", &exfat, &[(Quick, Value::On)]).unwrap(), ["mkfs.exfat", "/dev/sdb1"]);
         assert_eq!(build("mkfs.fat", FileSystem::Fat, "/dev/sdb1", &[], &[(Quick, Value::On)]).unwrap(), ["mkfs.fat", "/dev/sdb1"], "a usage that named nothing carries no flag of this table");
