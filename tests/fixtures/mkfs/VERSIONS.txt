@@ -1,0 +1,5 @@
+The usage texts of the mkfs tools as they answer `--help` (`-h` for mkfs.gfs2, whose --help only points at
+-h) with LC_ALL=C and no input, captured on 2026-11-27 from Arch Linux packages: e2fsprogs 1.47.4,
+xfsprogs 7.2.1, btrfs-progs 7.3, dosfstools 4.2, exfatprogs, ntfs-3g, udftools, f2fs-tools, nilfs-utils,
+ocfs2-tools, jfsutils, hfsprogs, reiserfsprogs, reiser4progs, gfs2-utils, bcachefs-tools, apfsprogs,
+util-linux (bfs, minix). src/fsformat/mkfs.rs parses each of them in its tests.

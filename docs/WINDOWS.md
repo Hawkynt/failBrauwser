@@ -1080,6 +1080,10 @@ with the separator of the other side, named here as a known failure and left out
 
 ## Measured on 2026-11-23 for the table the tools over there fill (M18, Linux half — never run there)
 
+*Superseded on 2026-11-27*: run on a Linux machine, the table this record measures offered FAT and exFAT
+alone, and its rule — a row only where this module's alias table names a bare flag — left almost every
+option of every tool out. The section after this one records what replaced it.
+
 The specification is the README paragraph *Over there the same table is filled by the tools that will do the
 work*, amended the same day with the record-cannot-re-add rule, the two note sentences and the device gate.
 **No Linux machine was available**, so nothing below was run over there — what was measured is the *rule*,
@@ -1118,3 +1122,30 @@ this machine's separator), `clippy --release --lib --bins` at **52 / 121 warning
 `renaming_and_formatting_a_volume` scenario (retagged, Windows story unchanged), `drives_page`,
 `drives_in_the_side_panel`, `unmounted_drives_in_the_side_panel`, plus `source_rules` 3, `win_startup` 2
 and `helper_lifetime` 2.
+
+## Measured on 2026-11-27 on Linux: every mkfs this machine has, with every option it names
+
+The specification is the README paragraph *Over there every mkfs this machine has, with every option it
+names*. Run on an Arch Linux machine (the packages are named in `tests\fixtures\mkfs\VERSIONS.txt`):
+
+- **Discovery**: 29 `mkfs.*` names on the path; offered are 22 — FAT, FAT32, exFAT, NTFS, UDF, apfs, bcachefs,
+  bfs, btrfs, ext2, ext3, ext4, f2fs, gfs2, hfsplus, jfs, minix, nilfs2, ocfs2, reiser4, reiserfs and xfs.
+  Left out: cramfs, jffs2, erofs and ubifs (they build an image from a folder), `mkfs.fuse.bcachefs` and
+  `mkfs.fuseblk.bcachefs` (aliases of a mount helper) and `mkfs.msdos` (mkfs.fat under another name). The
+  links `mkfs.vfat`, `mkfs.ntfs` and `mkfs.udf` are followed; before 2026-11-23's fix they counted as absent.
+- **Usage**: the 19 distinct usage texts are kept as fixtures and every one parses into rows: from 6 (bfs) to
+  57 (bcachefs). Five tools print a bracket synopsis instead of a line per switch (e2fsprogs, xfsprogs,
+  nilfs-utils, ocfs2-tools, apfsprogs) and are read from it; xfsprogs leaves one bracket unclosed, which a
+  dash after `[` inside an open bracket answers. gfs2 answers `--help` with one line pointing at `-h`.
+- **Values**: where a usage line does not show a value, starting the tool with that switch alone answered
+  `option requires an argument` for exactly the switches that take one (`mkfs.f2fs -l`, `mkfs.hfsplus -v`
+  and `-N`), and the usage otherwise (`mkfs.f2fs -f`, `mkfs.hfsplus -s`); no tool wrote anything, since none
+  was handed a device. Measured eight at a time, all 22 tools answer in under 0.3 s (bcachefs, the longest,
+  in 0.2 s; one at a time it took 2 s).
+- **Labels**: the label switch each tool names was found for 20 tools — `-n` (fat), `-L` (most), `-l` (f2fs,
+  reiserfs), `--label` (udf), `-v` (hfsplus), `--vname` (bfs, whose `-V` is that and not a version) — and for
+  minix and gfs2, which name none, none was made up.
+- **Commands**: FAT, FAT32 (`-F 32`), exFAT and UDF were written onto 64 MB image files with the commands this
+  window builds; `mkfs.ntfs` refused an image file as no block device. The privileged run itself is recorded
+  in the section after this one.
+

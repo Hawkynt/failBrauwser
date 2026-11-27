@@ -91,6 +91,22 @@ expect-format-text Type /dev/fake-Photos to format
 expect-format-button = off
 format-set confirm-entry = /dev/fake-Photos
 expect-format-button = on
+# Over there every switch the tool's own usage names is a row of the Advanced section — the one it names for
+# the label excepted, since the name entry answers that one — and a switch that takes a value is passed with
+# one or not at all: ticking it keeps Format shut until a value is typed, and typing a value ticks it (README:
+# *Over there every mkfs this machine has, with every option it names*).
+!unix expect-format-row flag:-Q = hidden
+!unix expect-format-row flag:-L = none
+!unix format-advanced = on
+!unix expect-format-row flag:-Q = shown
+!unix format-set flag:-c = on
+!unix expect-format-button = off
+!unix format-set value:-c = 4096
+!unix expect-format-button = on
+!unix format-clear value:-c
+!unix format-set flag:-c = off
+!unix expect-format-button = on
+!unix format-advanced = off
 # Quick is ticked from the start, and the tool states that `/Q` overrides the pass count, so the pass count
 # is no row at all while quick is ticked: it comes back when the tick goes away and goes again when it
 # returns. A row the choice does not carry answers nothing, so the act is never handed both at once. Whether
@@ -137,6 +153,10 @@ properties-button Close
 wait-drive fat32stick
 drives-menu fat32stick : Format…
 format-set fs-choice = FAT32
+# Over there mkfs.vfat is the same program as mkfs.fat, which would pick the FAT size by the volume's, so the
+# choice of FAT32 arrives asking for it: its -F switch ticked with 32.
+!unix expect-format-value flag:-F = on
+!unix expect-format-value value:-F = 32
 !win expect-format-row allocation-unit = shown
 !win format-set allocation-unit = 8192
 !win expect-format-value allocation-unit = 8192

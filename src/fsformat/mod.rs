@@ -298,18 +298,6 @@ impl FormatOption {
         })
     }
 
-    /// The values this row takes **over there**: only a file system's `mkfs.<type>` names its switches, so a
-    /// row stands there only where that tool's own usage names the alias this table has for the row, and only
-    /// as a tick — a switch that takes a value names no row over there until some unit stands behind it
-    /// (README: *Over there the same table is filled by the tools that will do the work*). `None` where the
-    /// tool is absent or names nothing, which is the same answer whether the tool is missing or unreadable.
-    pub fn values_there(self, fs: FileSystem) -> Option<Values> {
-        // The name travels with the act and the icon with its four files: both have controls of their own and
-        // are never rows of the option grid over there either.
-        if matches!(self, FormatOption::VolumeName | FormatOption::DeviceIcon) { return None; }
-        mkfs::rows(fs).and_then(|rows| mkfs::aliased(&rows, self, fs)).map(|_| Values::Toggle)
-    }
-
     /// The values this knob answers on the **engine** path (README: the engine paragraph of *Formatting a
     /// volume*): only rows the engine's own named parameters make it answer. The overwrite row disappears —
     /// the engine names no parameter for it — and the mark stays with NTFS, which stays with the tool.

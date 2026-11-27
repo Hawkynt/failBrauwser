@@ -1,15 +1,18 @@
-//! What the tools **over there** say about themselves (README: *Over there the same table is filled by the
-//! tools that will do the work*). Every `mkfs.<type>` this machine has is asked for its own usage text, the
-//! switches that text names are parsed, and only a switch a tool names for a row of the format table is ever
-//! offered or obeyed for that row — both in this window and in the privileged run, which asks the same tool
-//! again for itself rather than trusting words that travelled through a command line.
+//! What the tools **over there** say about themselves (README: *Over there every mkfs this machine has, with
+//! every option it names*). Every `mkfs.<type>` program this machine has is offered — the file systems this
+//! program knows by name and every other one alike — and each is asked for its own usage text. Every switch
+//! that text names becomes a row of the format window, and whether a switch takes a value is **measured**:
+//! the tool is started with that switch alone and no device, which no format tool answers by writing
+//! anything, and the getopt answer *option requires an argument* says that it takes one. The privileged run
+//! asks the tool for its usage again for itself and obeys only the switches that usage names, in the one
+//! shape this module builds: switches with their values, then the one device.
 //!
-//! The parse itself, the switch gate, the alias table and the path lookup are **cross-platform on purpose**:
-//! they are the whole rule, and this machine can measure them against usage texts written down in the tests
-//! below. What only a Linux machine can answer — which tools it has, what its tools actually print — lives in
-//! the thin functions marked `not(windows)`, and none of that has ever been run here.
+//! The parse, the gate and the path lookup are **cross-platform on purpose**: they are the whole rule, and
+//! the tests below hold them to the usage texts real tools printed (tests/fixtures/mkfs). What only a Linux
+//! machine can answer — which tools it has and what they print — lives in the functions marked
+//! `not(windows)`.
 
-use super::{FormatOption, FileSystem};
+use super::FileSystem;
 use std::path::PathBuf;
 
 /// One switch line as a tool's own usage text names it: every spelling that line spells out, whether the
@@ -40,6 +43,8 @@ pub fn parse(text: &str) -> Vec<Row> {
         let mut takes_value = false;
         let mut words: Vec<&str> = Vec::new();
         for token in trimmed.split_whitespace() {
+            // `-L | --volume-label=label` (exfatprogs) separates two spellings of one switch with a bar.
+            if words.is_empty() && !spellings.is_empty() && token == "|" { continue; }
             if words.is_empty() && let Some((head, placeholder)) = spelling_of(token) {
                 spellings.push(head);
                 if !placeholder.is_empty() { takes_value = true; }
@@ -53,7 +58,90 @@ pub fn parse(text: &str) -> Vec<Row> {
         let row = Row { spellings, takes_value, words: words.join(" ") };
         if !rows.iter().any(|held| held.spellings == row.spellings) { rows.push(row); }
     }
+    // The synopsis shape (`Usage: mke2fs [-b block-size] [-c|-l filename] [-jnqvDFSV] device`), which
+    // e2fsprogs, xfsprogs, nilfs-utils, ocfs2-tools and apfsprogs print instead of a line per switch: every
+    // bracket names its switches, and a word after one is the value it takes.
+    // A tool printing both shapes (jfsutils: `[-L vol_label]` above, `-L vol_label  Set volume label` below)
+    // has its synopsis say what its lines leave unsaid: a word after a switch in a bracket is its value.
+    for row in synopsis(text) {
+        match rows.iter_mut().find(|held| row.spellings.iter().any(|spelling| held.names(spelling))) {
+            Some(held) => held.takes_value |= row.takes_value,
+            None => rows.push(row),
+        }
+    }
     rows
+}
+
+/// The rows a synopsis names, one bracket at a time. A bracket that opens on a dash names a switch, and
+/// alternatives in it are split where the next one opens on a dash as well (`-c|-l filename`), so a `|`
+/// between two values (`crc=0|1`) stays part of the value. A cluster of single letters (`-jnqvDFSV`) is that
+/// many bare switches. A bracket that opens on a dash inside a bracket still open is a new bracket: xfsprogs
+/// leaves one of its brackets unclosed, and every switch after it would be lost otherwise.
+fn synopsis(text: &str) -> Vec<Row> {
+    let mut groups: Vec<String> = Vec::new();
+    let mut depth = 0usize;
+    let mut current = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    for (at, c) in chars.iter().copied().enumerate() {
+        match c {
+            '[' if depth > 0 && chars.get(at + 1) == Some(&'-') => {
+                groups.push(std::mem::take(&mut current));
+                depth = 1;
+            }
+            '[' => {
+                if depth > 0 { current.push(c); }
+                depth += 1;
+            }
+            ']' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 { groups.push(std::mem::take(&mut current)); } else { current.push(c); }
+            }
+            _ if depth > 0 => current.push(c),
+            _ => {}
+        }
+    }
+    let mut rows: Vec<Row> = Vec::new();
+    for group in groups {
+        let group = group.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !group.starts_with('-') { continue; }
+        for alternative in split_alternatives(&group) {
+            let mut tokens = alternative.split_whitespace();
+            let Some(first) = tokens.next() else { continue };
+            let rest: Vec<&str> = tokens.collect();
+            let Some((spelling, placeholder)) = spelling_of(first) else { continue };
+            let letters = &spelling[1..];
+            if !spelling.starts_with("--") && letters.len() > 1 && rest.is_empty() && placeholder.is_empty() {
+                for letter in letters.chars() {
+                    let one = format!("-{letter}");
+                    if !is_help(&one) && !rows.iter().any(|row| row.names(&one)) { rows.push(Row { spellings: vec![one], takes_value: false, words: String::new() }); }
+                }
+                continue;
+            }
+            if is_help(&spelling) || rows.iter().any(|row| row.names(&spelling)) { continue; }
+            rows.push(Row { spellings: vec![spelling], takes_value: !placeholder.is_empty() || first.contains('=') || !rest.is_empty(), words: rest.join(" ") });
+        }
+    }
+    rows
+}
+
+/// The alternatives of one bracket, split at each `|` that a dash follows.
+fn split_alternatives(group: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut nested = 0usize;
+    let chars: Vec<char> = group.chars().collect();
+    for (at, c) in chars.iter().copied().enumerate() {
+        match c {
+            '[' => nested += 1,
+            ']' => nested = nested.saturating_sub(1),
+            '|' if nested == 0 && chars[at + 1..].iter().find(|c| !c.is_whitespace()) == Some(&'-') => {
+                out.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(last) = out.last_mut() { last.push(c); }
+    }
+    out.into_iter().map(|part| part.trim().to_string()).filter(|part| !part.is_empty()).collect()
 }
 
 /// The token as a switch's spelling, cut to what stands before an `=` and behind a trailing comma, together
@@ -81,53 +169,80 @@ fn reads_as_placeholder(token: &str) -> bool {
 /// The switches that only explain the tool.
 fn is_help(spelling: &str) -> bool { matches!(spelling, "-h" | "-?" | "--help" | "--usage" | "-V" | "--version") }
 
-/// The row's alias over there: the flag a tool must name for this row of the table to stand there at all,
-/// and whether that flag asks for the **off** state (`mkfs.fat -c` checks for bad clusters — full, not quick).
-/// Only a bare switch is listed: a switch that takes a value names its unit in the tool's own words
-/// (`mkfs.fat -s` counts sectors, `mkfs.ntfs -s` counts whole clusters), and no unit over there has been
-/// read from a tool that answered — so nothing here hands a number into one. The row simply does not stand
-/// until some measurement names that unit.
-pub const fn alias(option: FormatOption, fs: FileSystem) -> Option<(&'static str, bool)> {
-    use FormatOption::*;
-    match (option, fs) {
-        (Quick, FileSystem::Ntfs) => Some(("-Q", false)),
-        (Quick, FileSystem::Fat) | (Quick, FileSystem::Fat32) => Some(("-c", true)),
-        (Quick, FileSystem::ExFat) => Some(("-f", true)),
-        _ => None,
+/// The row a tool names for the volume's label, where it names one: a switch that takes a value and whose
+/// spellings or words say *label* or *volume name*, ahead of every row that labels a single device of a
+/// multi-device file system or the code page a label is written in. The name entry of the format window
+/// answers this row, so the tool writes the name itself.
+pub fn label_row(rows: &[Row]) -> Option<&Row> {
+    let score = |row: &Row| -> i32 {
+        if !row.takes_value { return i32::MIN; }
+        let words = row.words.to_lowercase();
+        let mut score = 0;
+        if row.names("-L") { score += 3; }
+        if row.spellings.iter().any(|spelling| ["fs_label", "volume-label", "volume_label", "vname", "volume-name"].iter().any(|word| spelling.contains(word))) { score += 3; }
+        if row.names("--label") { score += 2; }
+        if ["volume name", "volume label", "filesystem label", "file system label"].iter().any(|word| words.contains(word)) || words.trim() == "label" { score += 2; }
+        if words.contains("label") { score += 1; }
+        if ["device label", "disk label", "encode label", "device or label"].iter().any(|word| words.contains(word)) { score -= 5; }
+        score
+    };
+    rows.iter().filter(|row| score(row) >= 2).max_by_key(|row| score(row))
+}
+
+/// The spelling a command names a row by: the short one where the row has one, since every getopt takes a
+/// short switch and its value as two arguments, and the long one otherwise.
+pub fn spelling(row: &Row) -> &str {
+    row.spellings.iter().find(|spelling| !spelling.starts_with("--")).or(row.spellings.first()).map(String::as_str).unwrap_or_default()
+}
+
+/// The command of one format: the program, every chosen switch with the value given for it, and the one
+/// device last. A long switch carries its value after an `=`, the one shape getopt takes for a value that is
+/// optional as well as for one that is required.
+pub fn command(program: &str, picks: &[(String, Option<String>)], device: &str) -> Vec<String> {
+    let mut out = vec![program.to_string()];
+    for (switch, value) in picks {
+        match value {
+            Some(value) if switch.starts_with("--") => out.push(format!("{switch}={value}")),
+            Some(value) => out.extend([switch.clone(), value.clone()]),
+            None => out.push(switch.clone()),
+        }
     }
+    out.push(device.to_string());
+    out
 }
 
-/// Whether the switch this alias names stands in `rows` — the tool's own answer, not this module's hope.
-pub fn aliased(rows: &[Row], option: FormatOption, fs: FileSystem) -> Option<&'static str> {
-    let (flag, _) = alias(option, fs)?;
-    rows.iter().find(|row| !row.takes_value && row.names(flag)).map(|_| flag)
-}
-
-/// The command the run over there starts its tool with, checked against the switches **that tool's own usage
-/// named**, which the privileged run reads for itself. After the program every argument is one of those
-/// switches — with one value where that switch takes one — or the one device being written; a switch the
-/// usage never named, a switch without the value it takes, a value spelled as a switch, and no device or a
-/// second one are each refused before the tool exists (README: *Formatting a volume*).
+/// The command a run over there starts its tool with, held to the switches **that tool's own usage
+/// named**, which the privileged run reads for itself: the program, then switches each followed by at most
+/// one value, then the one device as the last argument. A switch the usage never named, a value spelled as a
+/// switch or holding a control character, and a command without a device are refused before the tool exists
+/// (README: *Formatting a volume*). Which switch takes a value is not this gate's question: a value it
+/// cannot tell from a device would be the device, and the one device is the last argument by this shape.
 pub fn guard(command: &[String], rows: &[Row]) -> Result<(), String> {
     let program = command.first().map(String::as_str).unwrap_or_default();
-    let mut devices = 0;
-    let mut at = 1;
-    while at < command.len() {
-        let argument = command[at].as_str();
-        if !argument.starts_with('-') || argument == "-" {
-            devices += 1;
-            if devices > 1 { return Err(format!("{program} was started with more than one device to write.")); }
-            if argument.is_empty() || argument.chars().any(char::is_control) { return Err(format!("{argument:?} is no device name.")); }
+    let Some((device, middle)) = command.get(1..).and_then(|rest| rest.split_last()) else { return Err(format!("{program} was started without a device to write.")) };
+    if device.is_empty() || device.starts_with('-') || device.chars().any(char::is_control) { return Err(format!("{device:?} is no device name.")); }
+    let mut at = 0;
+    while at < middle.len() {
+        let argument = middle[at].as_str();
+        let (switch, attached) = match argument.split_once('=') {
+            Some((switch, value)) if switch.starts_with("--") => (switch, Some(value)),
+            _ => (argument, None),
+        };
+        if !switch.starts_with('-') || switch == "-" { return Err(format!("{program} was started with more than one device to write: {argument:?} and {device:?}.")); }
+        if !rows.iter().any(|row| row.names(switch)) { return Err(format!("{switch:?} is not a switch {program}'s own usage named.")); }
+        if let Some(value) = attached {
+            if value.is_empty() || value.chars().any(char::is_control) { return Err(format!("the value of {switch} is not one: {value:?}.")); }
             at += 1;
             continue;
         }
-        let Some(row) = rows.iter().find(|row| row.names(argument)) else { return Err(format!("{argument:?} is not a switch {program}'s own usage named.")); };
-        if !row.takes_value { at += 1; continue; }
-        let Some(value) = command.get(at + 1) else { return Err(format!("{argument} takes a value its usage names, and nothing stands after it.")); };
-        if value.is_empty() || value.starts_with('-') || value.chars().any(char::is_control) { return Err(format!("the value after {argument} is not one: {value:?}.")); }
-        at += 2;
+        match middle.get(at + 1) {
+            Some(value) if !value.starts_with('-') => {
+                if value.is_empty() || value.chars().any(char::is_control) { return Err(format!("the value after {switch} is not one: {value:?}.")); }
+                at += 2;
+            }
+            _ => at += 1,
+        }
     }
-    if devices == 0 { return Err(format!("{program} was started without a device to write.")); }
     Ok(())
 }
 
@@ -206,84 +321,150 @@ mod path_tests {
     }
 }
 
-/// The answer of one tool: its usage text, `--help` first and `-h` for a tool that answers only
-/// that. Never asked of an `mkfs` on this machine — recorded as such (docs\WINDOWS.md) — and started through
-/// the reading funnel like every other read: no window, and it ends with this instance.
-pub fn usage(program: &str) -> Option<String> {
-    let asked = |flag: &str| crate::vcs::run::ask(program, std::path::Path::new("."), &[flag]).text;
-    for flag in ["--help", "-h"] {
-        let text = asked(flag);
-        if !text.trim().is_empty() { return Some(text); }
+/// The environment variable naming the folders tools are looked for in, instead of the machine's own path —
+/// the seam a scenario plants tools of its own in, so the window it drives answers the same on every machine.
+pub const PATH_SEAM: &str = "FAILBRAUWSER_MKFS_PATH";
+
+/// The `mkfs.<type>` names that build an image **from a folder** rather than format a volume: offering them
+/// would hand a device to a program that wants a source tree and an output file.
+const IMAGE_BUILDERS: &[&str] = &["cramfs", "jffs2", "erofs", "ubifs"];
+
+/// One format program this machine has: the type its name gives (`ext4` for `mkfs.ext4`), its name, and
+/// the file it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tool {
+    pub kind: String,
+    pub program: String,
+    pub path: PathBuf,
+}
+
+impl Tool {
+    /// The file system this program writes, where it is one this program knows by name — its label limit,
+    /// the pin of a longer name and the device icon all answer to that.
+    pub fn known(&self) -> Option<FileSystem> { known(&self.kind) }
+
+    /// The word the window names it by: a known file system's own word (FAT32 for `mkfs.vfat`), and the
+    /// type its name gives otherwise.
+    pub fn word(&self) -> String { self.known().map(|fs| fs.word().to_string()).unwrap_or_else(|| self.kind.clone()) }
+}
+
+/// The file system a program's type names, for the ones this program knows: `fat` and `msdos` are FAT —
+/// FAT16, as on Windows — and `vfat` is FAT32, which is how the window asks each of them by default.
+pub fn known(kind: &str) -> Option<FileSystem> {
+    match kind {
+        "fat" | "msdos" => Some(FileSystem::Fat),
+        "vfat" => Some(FileSystem::Fat32),
+        "exfat" => Some(FileSystem::ExFat),
+        "ntfs" => Some(FileSystem::Ntfs),
+        "udf" => Some(FileSystem::Udf),
+        _ => None,
     }
-    None
 }
 
-fn path_value() -> Option<std::ffi::OsString> { std::env::var_os("PATH") }
-
-/// The tool that would write this file system, and whether this machine actually has it. Where it has none,
-/// the file system leaves the offer instead of meeting a refusal at the moment the format would run.
-pub fn present(fs: FileSystem) -> bool {
-    super::act::mkfs_program(fs).is_some_and(|program| holds(&search_path(path_value().as_ref()), program))
-}
-
-/// The file systems whose tool this machine actually has — the offer over there, which takes ReFS out
-/// because no program of that name is named for it at all.
-pub fn file_systems() -> Vec<FileSystem> {
-    FileSystem::all().iter().copied().filter(|fs| present(*fs)).collect()
-}
-
-/// The rows this machine's tool names for this file system: `None` where no tool stands, and `Some` of the
-/// parsed switches otherwise — an empty `Some` when the tool answers no usage this window can read, which is
-/// told in the README's words beside the rows. Read once per file system: it is a read of the machine, and
-/// the same read answers the privileged guard, which does not trust this instance's copy.
-pub fn rows(fs: FileSystem) -> Option<Vec<Row>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<FileSystem, Option<Vec<Row>>>>> = std::sync::OnceLock::new();
-    let map = CACHE.get_or_init(std::sync::Mutex::default);
-    if let Some(held) = map.lock().ok().and_then(|held| held.get(&fs).cloned()) { return held; }
-    let program = super::act::mkfs_program(fs)?;
-    let answer = present(fs).then(|| usage(program).map(|text| parse(&text)).unwrap_or_default());
-    if let Ok(mut map) = map.lock() { map.insert(fs, answer.clone()); }
-    answer
-}
-
-/// The command of one format over there: the program, the switches this row-table has for that file system
-/// **and that the tool's own usage named**, and the one device at the end. A bare flag is asked by its tick;
-/// a flag that asks the opposite of its row (`mkfs.fat -c` = full, not quick) is asked by the row's absence —
-/// the tick standing for quick is the tool's own default, so nothing is passed while it stands. A value
-/// switch is never built: no unit has been read from a tool over there, and the row cannot stand (README:
-/// *Formatting a volume*).
-pub fn build(program: &str, fs: FileSystem, device: &str, rows: &[Row], chosen: &[(FormatOption, super::Value)]) -> Result<Vec<String>, String> {
-    let mut arguments = vec![program.to_string()];
-    for option in FormatOption::all() {
-        if matches!(option, FormatOption::VolumeName | FormatOption::DeviceIcon) { continue; }
-        let Some((flag, _)) = alias(*option, fs) else { continue };
-        if aliased(rows, *option, fs).is_none() { continue; }
-        let asked = chosen.iter().any(|(held, value)| *held == *option && *value == super::Value::On);
-        let wants_flag = match alias(*option, fs) {
-            Some((_, false)) => asked,
-            Some((_, true)) => !asked,
-            None => false,
-        };
-        if wants_flag { arguments.push(flag.to_string()); }
-    }
-    // FAT32 is a size of FAT, and mkfs.vfat — the same program as mkfs.fat — otherwise picks the size by the
-    // volume's (FAT12 or FAT16 on a small one): the choice is passed through the -F its own usage names, or
-    // the format is refused instead of writing a file system that was not asked for.
-    if fs == FileSystem::Fat32 {
-        if !rows.iter().any(|row| row.names("-F") && row.takes_value) {
-            return Err(format!("{program}'s own usage names no -F, so it cannot be asked for FAT32 rather than the FAT size it picks itself."));
+/// The format programs these folders hold, each type once — the first folder that holds it wins, as a
+/// path search does — in the order a person looks for them: the file systems this program knows by name
+/// first, then every other one by its type, each word once. A name with a second dot (`mkfs.fuse.bcachefs`) is a mount
+/// helper's alias of another tool, and an image builder takes a folder, not a volume, so neither is offered.
+pub fn discover(dirs: &[PathBuf]) -> Vec<Tool> {
+    let mut tools: Vec<Tool> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        let mut names: Vec<String> = entries.filter_map(|entry| entry.ok()).map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
+        names.sort();
+        for name in names {
+            let Some(kind) = name.strip_prefix("mkfs.") else { continue };
+            if kind.is_empty() || kind.contains('.') || IMAGE_BUILDERS.contains(&kind) || tools.iter().any(|tool| tool.kind == kind) { continue; }
+            if !holds(std::slice::from_ref(dir), &name) { continue; }
+            let tool = Tool { kind: kind.to_string(), program: name.clone(), path: dir.join(&name) };
+            // `mkfs.msdos` is `mkfs.fat` under another name, and both write FAT: the window names one.
+            if tools.iter().any(|held| held.word() == tool.word()) { continue; }
+            tools.push(tool);
         }
-        arguments.extend(["-F".to_string(), "32".to_string()]);
     }
-    arguments.push(device.to_string());
-    Ok(arguments)
+    let rank = |tool: &Tool| tool.known().map(|fs| FileSystem::all().iter().position(|known| *known == fs).unwrap_or(usize::MAX)).unwrap_or(usize::MAX);
+    tools.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.kind.cmp(&b.kind)));
+    tools
 }
+
+/// The folders tools are looked for in: the ones a scenario names, or the machine's own path and the
+/// administrator's folders.
+pub fn tool_dirs() -> Vec<PathBuf> {
+    match std::env::var_os(PATH_SEAM).filter(|value| !value.is_empty()) {
+        Some(value) => std::env::split_paths(&value).collect(),
+        None => search_path(std::env::var_os("PATH").as_ref()),
+    }
+}
+
+/// Every format program this machine has.
+pub fn tools() -> Vec<Tool> { discover(&tool_dirs()) }
+
+/// The program of that name or of that word, where this machine has it.
+pub fn find(name: &str) -> Option<Tool> { tools().into_iter().find(|tool| tool.program == name || tool.word() == name) }
+
+/// The known file systems whose program this machine has — what a volume's record is offered over there.
+pub fn file_systems() -> Vec<FileSystem> {
+    let mut out: Vec<FileSystem> = Vec::new();
+    for fs in tools().iter().filter_map(Tool::known) { if !out.contains(&fs) { out.push(fs); } }
+    out
+}
+
+/// A tool's usage text, whichever of `--help` and `-h` names more switches: `mkfs.gfs2 --help` only points
+/// at `-h`. Started through the reading funnel like every other read: no window, the C locale, and it ends
+/// with this instance.
+pub fn usage(path: &std::path::Path) -> String {
+    let asked = |flag: &str| crate::vcs::run::ask(&path.to_string_lossy(), std::path::Path::new("/"), &[flag]).text;
+    let (long, short) = (asked("--help"), asked("-h"));
+    if parse(&short).len() > parse(&long).len() { short } else { long }
+}
+
+/// Whether a switch takes a value, measured: the tool is started with that switch alone and no device —
+/// which no format program answers by writing anything — and getopt's own *requires an argument* is the
+/// answer that it takes one.
+pub fn takes_value(path: &std::path::Path, switch: &str) -> bool {
+    let answer = crate::vcs::run::ask(&path.to_string_lossy(), std::path::Path::new("/"), &[switch]).text;
+    requires_argument(&answer)
+}
+
+/// Whether a tool's answer says the switch it was given wants a value.
+pub fn requires_argument(answer: &str) -> bool {
+    let answer = answer.to_lowercase();
+    ["requires an argument", "requires a parameter", "requires a value", "argument required", "missing argument", "needs an argument"].iter().any(|words| answer.contains(words))
+}
+
+/// The rows of one program: its usage parsed, and every switch the text left ambiguous measured. Read once
+/// per program and run.
+pub fn rows(tool: &Tool) -> Vec<Row> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Vec<Row>>>> = std::sync::OnceLock::new();
+    let map = CACHE.get_or_init(std::sync::Mutex::default);
+    if let Some(held) = map.lock().ok().and_then(|held| held.get(&tool.path).cloned()) { return held; }
+    let mut rows = parse(&usage(&tool.path));
+    // One start per ambiguous switch, eight at a time: a tool that names fifty switches is measured in the
+    // time of seven starts rather than fifty.
+    let ambiguous: Vec<usize> = (0..rows.len()).filter(|at| !rows[*at].takes_value).collect();
+    for chunk in ambiguous.chunks(8) {
+        let answers: Vec<(usize, bool)> = std::thread::scope(|scope| {
+            let started: Vec<_> = chunk.iter().map(|at| { let (at, switch) = (*at, spelling(&rows[*at]).to_string()); let path = &tool.path; scope.spawn(move || (at, takes_value(path, &switch))) }).collect();
+            started.into_iter().filter_map(|handle| handle.join().ok()).collect()
+        });
+        for (at, takes) in answers { rows[at].takes_value = takes; }
+    }
+    if let Ok(mut map) = map.lock() { map.insert(tool.path.clone(), rows.clone()); }
+    rows
+}
+
+/// Reads the rows of every tool this machine has, so a format window finds them ready when a person
+/// chooses one: started in the background when the window opens.
+pub fn warm() {
+    std::thread::spawn(|| { for tool in tools() { let _ = rows(&tool); } });
+}
+
+/// The switches of one program as the privileged run reads them for itself: the usage alone, since its gate
+/// asks only which switches the usage named.
+pub fn named_switches(tool: &Tool) -> Vec<Row> { parse(&usage(&tool.path)) }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fsformat::Value;
-    use FormatOption::*;
 
     /// dosfstools' own layout: short flags, an uppercase placeholder for the values, prose for the rest.
     const FAT: &str = "Usage: mkfs.fat [OPTIONS] TARGET [SIZE]\n\
@@ -348,89 +529,137 @@ mod tests {
         assert_eq!(parse("--—broken -x\n").iter().filter(|row| row.spellings.iter().any(|s| s.starts_with("--—"))).count(), 0);
     }
 
-    /// The aliases are this module's own knowledge of what a flag means per file system — recorded, never
-    /// measured — and a row stands over there only where the tool's own parse names its flag. `mkfs.fat -s`
-    /// counts sectors and `mkfs.ntfs -s` whole clusters, so no alias ever names a `-s` row: a value switch
-    /// has no row here until a unit has been read from a tool that answered.
+    /// The usage text a real tool printed (tests/fixtures/mkfs, VERSIONS.txt says which).
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mkfs").join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    fn row<'a>(rows: &'a [Row], spelling: &str) -> &'a Row {
+        rows.iter().find(|row| row.names(spelling)).unwrap_or_else(|| panic!("no row names {spelling}: {rows:?}"))
+    }
+
+    /// Every tool this machine had answered with rows, in the shape it printed — a line per switch, or a
+    /// synopsis of brackets — and the switches a person needs most stand among them with the right shape.
     #[test]
-    fn a_row_stands_over_there_only_where_the_tool_itself_names_its_flag() {
+    fn every_real_tool_s_usage_becomes_its_rows() {
+        let at_least = [("mkfs.fat.txt", 20), ("mkfs.exfat.txt", 15), ("mkfs.ntfs.txt", 15), ("mkfs.udf.txt", 30), ("mkfs.btrfs.txt", 20), ("mkfs.f2fs.txt", 20), ("mkfs.ext4.txt", 25), ("mkfs.xfs.txt", 15), ("mkfs.nilfs2.txt", 10), ("mkfs.ocfs2.txt", 15), ("mkfs.apfs.txt", 6), ("mkfs.jfs.txt", 7), ("mkfs.gfs2.h.txt", 10), ("mkfs.bcachefs.txt", 50), ("mkfs.hfsplus.txt", 10), ("mkfs.minix.txt", 5), ("mkfs.bfs.txt", 5), ("mkfs.reiserfs.txt", 10), ("mkfs.reiser4.txt", 8)];
+        for (name, least) in at_least {
+            let rows = parse(&fixture(name));
+            assert!(rows.len() >= least, "{name} names {} rows, fewer than {least}: {rows:?}", rows.len());
+            assert!(rows.iter().all(|row| row.spellings.iter().all(|s| s.starts_with('-') && !is_help(s))), "{name}: {rows:?}");
+        }
+        // e2fsprogs: the synopsis alone, alternatives, a cluster of bare switches and the values after them.
+        let ext4 = parse(&fixture("mkfs.ext4.txt"));
+        assert!(!row(&ext4, "-c").takes_value, "-c of [-c|-l filename] stands alone");
+        assert!(row(&ext4, "-l").takes_value, "-l of [-c|-l filename] takes the file name");
+        assert!(row(&ext4, "-b").takes_value && row(&ext4, "-L").takes_value && row(&ext4, "-O").takes_value);
+        for bare in ["-j", "-n", "-q", "-v", "-D", "-F", "-S"] {
+            assert!(!row(&ext4, bare).takes_value, "{bare} of [-jnqvDFSV] stands alone");
+        }
+        assert!(!ext4.iter().any(|row| row.names("-V")), "-V is how it tells its version");
+        // xfsprogs: an unclosed bracket does not swallow the switches after it, and crc=0|1 is one value.
+        let xfs = parse(&fixture("mkfs.xfs.txt"));
+        for switch in ["-b", "-c", "-m", "-d", "-i", "-l", "-L", "-n"] {
+            assert!(row(&xfs, switch).takes_value, "{switch} of mkfs.xfs takes its sub-options");
+        }
+        for bare in ["-f", "-K", "-N"] { assert!(!row(&xfs, bare).takes_value, "{bare}"); }
+        // ocfs2-tools: long switches in brackets, one with a nested bracket of its own values.
+        let ocfs2 = parse(&fixture("mkfs.ocfs2.txt"));
+        assert!(!row(&ocfs2, "--dry-run").takes_value);
+        assert!(row(&ocfs2, "--fs-feature-level").takes_value);
+        assert!(row(&ocfs2, "--cluster-stack").takes_value);
+        // exfatprogs: two spellings either side of a bar.
+        let exfat = parse(&fixture("mkfs.exfat.txt"));
+        assert_eq!(row(&exfat, "-L").spellings, ["-L", "--volume-label"]);
+        assert!(row(&exfat, "-L").takes_value);
+        // udftools: the long spelling first, with an empty value after its =.
+        assert!(row(&parse(&fixture("mkfs.udf.txt")), "--label").takes_value);
+    }
+
+    /// The name entry answers the row each tool names for its label — never a label of one device among
+    /// several, nor the code page a label is written in.
+    #[test]
+    fn the_label_row_is_the_one_each_tool_names_for_the_volume() {
+        for (name, label) in [("mkfs.fat.txt", "-n"), ("mkfs.exfat.txt", "-L"), ("mkfs.ntfs.txt", "-L"), ("mkfs.btrfs.txt", "-L"), ("mkfs.ext4.txt", "-L"), ("mkfs.xfs.txt", "-L"), ("mkfs.f2fs.txt", "-l"), ("mkfs.udf.txt", "--label"), ("mkfs.nilfs2.txt", "-L"), ("mkfs.ocfs2.txt", "-L"), ("mkfs.apfs.txt", "-L"), ("mkfs.jfs.txt", "-L"), ("mkfs.bcachefs.txt", "-L"), ("mkfs.hfsplus.txt", "-v"), ("mkfs.bfs.txt", "--vname"), ("mkfs.reiserfs.txt", "-l"), ("mkfs.reiser4.txt", "-L")] {
+            let mut rows = parse(&fixture(name));
+            // f2fs prints `-l label` the way it prints `-f force overwrite`, and hfsprogs `-v volume name` the way
+            // it prints `-s use case-sensitive filenames`; what tells them apart is the tool itself, measured on
+            // 2026-11-27: `mkfs.f2fs -l` and `mkfs.hfsplus -v` answer "option requires an argument", `-f` and
+            // `-s` do not. `rows` measures that over there; this test hands it those answers.
+            let measured = match name { "mkfs.f2fs.txt" => Some("-l"), "mkfs.hfsplus.txt" => Some("-v"), _ => None };
+            if let Some(switch) = measured { rows.iter_mut().filter(|row| row.names(switch)).for_each(|row| row.takes_value = true); }
+            let found = label_row(&rows).unwrap_or_else(|| panic!("{name} names no label row: {rows:?}"));
+            assert!(found.names(label), "{name}: the label row is {:?}, not {label}", found.spellings);
+        }
+        assert!(label_row(&parse(&fixture("mkfs.minix.txt"))).is_none(), "minix has no label, and nothing is made one");
+    }
+
+    /// The command and the gate read one shape: switches with their values, the one device last.
+    #[test]
+    fn the_command_names_the_chosen_switches_and_the_gate_obeys_only_named_ones() {
         let fat = parse(FAT);
-        let ntfs = parse(NTFS);
+        let command = super::command("mkfs.fat", &[("-F".into(), Some("16".into())), ("-c".into(), None), ("-s".into(), Some("8".into()))], "/dev/sdb1");
+        assert_eq!(command, ["mkfs.fat", "-F", "16", "-c", "-s", "8", "/dev/sdb1"]);
+        assert!(guard(&command, &fat).is_ok());
         let exfat = parse(EXFAT);
-        assert_eq!(aliased(&fat, Quick, FileSystem::Fat), Some("-c"), "mkfs.fat's own -c line answers the full/quick row, inverted");
-        assert_eq!(aliased(&ntfs, Quick, FileSystem::Ntfs), Some("-Q"));
-        assert_eq!(aliased(&exfat, Quick, FileSystem::ExFat), Some("-f"));
-        // The value switch stands in the parse and still names no row: the unit is the tool's own and no
-        // tool has been asked over here.
-        assert!(fat.iter().any(|row| row.names("-s") && row.takes_value), "mkfs.fat itself names -s");
-        assert_eq!(aliased(&fat, AllocationUnit, FileSystem::Fat), None, "no -s row until a unit stands behind it");
-        assert_eq!(aliased(&ntfs, Encryption, FileSystem::Ntfs), None, "the encryption mark stays this machine's own tool's work");
-        assert_eq!(aliased(&fat, Compression, FileSystem::Fat), None, "no mkfs names a compression switch for this row");
-        // A tool that answers nothing readable leaves every row out, and a tool missing entirely is answered
-        // by the caller with no tool at all — nothing here invents a switch either way.
-        assert_eq!(aliased(&parse("junk"), Quick, FileSystem::Fat), None);
+        let long = super::command("mkfs.exfat", &[("--label".into(), Some("Photos 2026".into())), ("--byte-align".into(), Some("4096".into()))], "/dev/sdb1");
+        assert_eq!(long, ["mkfs.exfat", "--label=Photos 2026", "--byte-align=4096", "/dev/sdb1"], "a long switch carries its value after =");
+        assert!(guard(&long, &exfat).is_ok());
+        assert!(guard(&["mkfs.fat".into(), "-Z".into(), "/dev/sdb1".into()], &fat).is_err(), "a switch the usage never named");
+        assert!(guard(&["mkfs.fat".into(), "--nope=1".into(), "/dev/sdb1".into()], &fat).is_err(), "nor a long one");
+        assert!(guard(&["mkfs.fat".into(), "-c".into()], &fat).is_err(), "a switch is no device");
+        assert!(guard(&["mkfs.fat".into()], &fat).is_err(), "no device, no format");
+        assert!(guard(&["mkfs.fat".into(), "/dev/sdb1".into(), "8".into(), "/dev/sdc1".into()], &fat).is_err(), "a second device is no value of anything");
+        assert!(guard(&["mkfs.fat".into(), "-F".into(), "1\u{7}6".into(), "/dev/sdb1".into()], &fat).is_err(), "a control character is no value");
+        assert!(guard(&["mkfs.fat".into(), "-c".into(), "/dev/sdb\u{7}1".into()], &fat).is_err(), "nor a device name");
+        assert!(guard(&["mkfs.fat".into(), "/dev/sdb1".into()], &[]).is_ok(), "the bare command of a tool whose usage read nothing");
+        assert!(guard(&["mkfs.fat".into(), "-c".into(), "/dev/sdb1".into()], &[]).is_err(), "and nothing more");
     }
 
     #[test]
-    fn the_guard_over_there_only_obeys_the_switches_that_tool_s_usage_named() {
-        let ntfs = parse(NTFS);
-        assert!(guard(&["mkfs.ntfs".into(), "-Q".into(), "/dev/sdb1".into()], &ntfs).is_ok());
-        assert!(guard(&["mkfs.ntfs".into(), "--quick".into(), "--force".into(), "/dev/sdb1".into()], &ntfs).is_ok(), "either spelling of a named line obeys, and a bare switch takes no value");
-        assert!(guard(&["mkfs.ntfs".into(), "-Z".into(), "/dev/sdb1".into()], &ntfs).is_err(), "a switch the usage never named");
-        // The value switches are judged exactly as the text spells them: mkfs.fat's `-b OFFSET` names its
-        // value and is held to it; mkfs.ntfs's `-s` line names no placeholder, so this parse reads it bare —
-        // a reading that follows the tool, not the other tool's habit with the same letters.
-        let fat = parse(FAT);
-        assert!(guard(&["mkfs.fat".into(), "-b".into(), "2048".into(), "/dev/sdb1".into()], &fat).is_ok(), "a value switch of the tool's own takes one value");
-        assert!(guard(&["mkfs.fat".into(), "-b".into(), "/dev/sdb1".into()], &fat).is_err(), "-b names OFFSET and nothing stands after it");
-        assert!(guard(&["mkfs.fat".into(), "-b".into(), "-c".into(), "/dev/sdb1".into()], &fat).is_err(), "the value is never another switch");
-        assert!(guard(&["mkfs.ntfs".into(), "-s".into(), "/dev/sdb1".into()], &ntfs).is_ok(), "this text spells -s without a placeholder, so it stands as a bare switch here");
-        assert!(guard(&["mkfs.ntfs".into(), "-Q".into()], &ntfs).is_err(), "no device, no format");
-        assert!(guard(&["mkfs.ntfs".into(), "/dev/sdb1".into(), "/dev/sdc1".into()], &ntfs).is_err(), "one device, and not two");
-        assert!(guard(&["mkfs.ntfs".into(), "-Q".into(), "/dev/sdb\u{7}1".into()], &ntfs).is_err(), "a control character is no device name");
-        assert!(guard(&["mkfs.ntfs".into(), "-Q".into(), "/dev/sdb1".into()], &[]).is_err(), "a tool whose usage read nothing obeys no switch at all");
-        assert!(guard(&["mkfs.ntfs".into(), "/dev/sdb1".into()], &[]).is_ok(), "the bare command of an unreadable tool is still the bare command");
+    fn a_tool_s_answer_says_whether_its_switch_takes_a_value() {
+        assert!(requires_argument("mkfs.f2fs: option requires an argument -- 'b'\nUsage: ..."));
+        assert!(requires_argument("mkfs.btrfs: option '--label' requires an argument"));
+        assert!(!requires_argument("Usage: mkfs.f2fs [options] device [sectors]"), "the usage alone says nothing about the switch");
+        assert!(!requires_argument(""));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod discovery_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn program(dir: &std::path::Path, name: &str, script: &str) {
+        let file = dir.join(name);
+        std::fs::write(&file, script).expect("a program of this run's own");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("one anyone may run");
     }
 
-    /// The command over there in full: the program first, then the flags the row stands on and the usage
-    /// named, then the one device. A row that asks its flag for the **off** state is carried by absence —
-    /// the tick standing for quick is the tool's own default — while the plain `-Q` row is carried by the
-    /// tick standing at all. Nothing outside the usage-named set is ever built, chosen or not.
+    /// Every format program a folder holds is offered once by its type — the known file systems first — while
+    /// a mount helper's alias, an image builder and a file nobody may run are not.
     #[test]
-    fn the_command_there_is_the_program_the_flags_its_usage_named_and_the_device() {
-        let (fat, ntfs, exfat) = (parse(FAT), parse(NTFS), parse(EXFAT));
-        assert_eq!(build("mkfs.ntfs", FileSystem::Ntfs, "/dev/sdb1", &ntfs, &[(Quick, Value::On)]).unwrap(), ["mkfs.ntfs", "-Q", "/dev/sdb1"]);
-        assert_eq!(build("mkfs.ntfs", FileSystem::Ntfs, "/dev/sdb1", &ntfs, &[]).unwrap(), ["mkfs.ntfs", "/dev/sdb1"], "an unasked quick is no -Q");
-        assert_eq!(build("mkfs.fat", FileSystem::Fat, "/dev/sdb1", &fat, &[(Quick, Value::On)]).unwrap(), ["mkfs.fat", "/dev/sdb1"], "quick needs nothing of mkfs.fat — it is that tool's own default");
-        let fat32 = build("mkfs.vfat", FileSystem::Fat32, "/dev/sdb1", &fat, &[(Quick, Value::On)]).unwrap();
-        assert_eq!(fat32, ["mkfs.vfat", "-F", "32", "/dev/sdb1"], "FAT32 is asked for, never left to the size the tool would pick");
-        assert!(guard(&fat32, &fat).is_ok(), "the -F the usage names passes the guard with its value");
-        assert!(build("mkfs.vfat", FileSystem::Fat32, "/dev/sdb1", &[], &[]).is_err(), "a usage that names no -F cannot be asked for FAT32");
-        assert_eq!(build("mkfs.fat", FileSystem::Fat, "/dev/sdb1", &fat, &[]).unwrap(), ["mkfs.fat", "-c", "/dev/sdb1"], "a quick nobody left standing asks the bad-cluster check");
-        assert_eq!(build("mkfs.exfat", FileSystem::ExFat, "/dev/sdb1", &exfat, &[(Quick, Value::On)]).unwrap(), ["mkfs.exfat", "/dev/sdb1"]);
-        assert_eq!(build("mkfs.fat", FileSystem::Fat, "/dev/sdb1", &[], &[(Quick, Value::On)]).unwrap(), ["mkfs.fat", "/dev/sdb1"], "a usage that named nothing carries no flag of this table");
-        // Every built command passes the guard built from the same rows — the builder and the gate read one table.
-        for (program, fs, rows) in [("mkfs.fat", FileSystem::Fat, &fat), ("mkfs.ntfs", FileSystem::Ntfs, &ntfs), ("mkfs.exfat", FileSystem::ExFat, &exfat)] {
-            let command = build(program, fs, "/dev/sdb1", rows, &[(Quick, Value::On)]).unwrap();
-            assert!(guard(&command, rows).is_ok(), "{command:?}");
-            let plain = build(program, fs, "/dev/sdb1", rows, &[]).unwrap();
-            assert!(guard(&plain, rows).is_ok(), "{plain:?}");
-        }
+    fn every_mkfs_of_these_folders_is_offered_once_by_its_type() {
+        let first = tempfile::tempdir().expect("a folder");
+        let second = tempfile::tempdir().expect("another");
+        for name in ["mkfs.ext4", "mkfs.vfat", "mkfs.btrfs", "mkfs.fuse.bcachefs", "mkfs.cramfs", "mkfs.ntfs"] { program(first.path(), name, "#!/bin/sh\n"); }
+        program(second.path(), "mkfs.ext4", "#!/bin/sh\n");
+        program(second.path(), "mkfs.zz", "#!/bin/sh\n");
+        std::fs::write(second.path().join("mkfs.data"), "").expect("a file of a program's name");
+        let tools = discover(&[first.path().to_path_buf(), second.path().to_path_buf()]);
+        let words: Vec<String> = tools.iter().map(Tool::word).collect();
+        assert_eq!(words, ["FAT32", "NTFS", "btrfs", "ext4", "zz"], "known first, in the table's order, then the rest by type");
+        assert_eq!(tools.iter().find(|tool| tool.kind == "ext4").map(|tool| tool.path.parent().map(std::path::Path::to_path_buf)), Some(Some(first.path().to_path_buf())), "the first folder that holds a type wins");
     }
 
+    /// Whether a switch takes a value is what the tool answers when it is started with that switch alone.
     #[test]
-    fn every_alias_this_table_names_is_a_switch_its_tool_explains_as_a_bare_one() {
-        for (option, fs) in [(Quick, FileSystem::Ntfs), (Quick, FileSystem::Fat), (Quick, FileSystem::Fat32), (Quick, FileSystem::ExFat)] {
-            let (flag, inverted) = alias(option, fs).unwrap_or_else(|| panic!("{option:?} of {fs:?} has no alias to check"));
-            assert!(flag.starts_with('-') && !flag.contains('='), "{flag} is one bare switch");
-            assert_eq!(alias(Encryption, fs).is_some(), false, "no fs has an encryption alias over there");
-            let _ = inverted;
-        }
-        assert_eq!(alias(VolumeName, FileSystem::Ntfs), None, "the name is carried by the act, never by a mkfs switch");
-        assert_eq!(alias(DeviceIcon, FileSystem::Ntfs), None, "the icon arrives with the files that carry it");
-        for fs in FileSystem::all() {
-            assert_eq!(alias(AllocationUnit, *fs), None, "no unit has been read from a tool over there, so no value row stands there");
-            assert_eq!(alias(Overwrite, *fs), None, "the pass count is this machine's tool's switch alone");
-        }
+    fn whether_a_switch_takes_a_value_is_measured_of_the_tool() {
+        let dir = tempfile::tempdir().expect("a folder");
+        program(dir.path(), "mkfs.test", "#!/bin/sh\ncase \"$1\" in --help) printf -- '-b block size\\n-f force\\n' ;; -b) echo \"mkfs.test: option requires an argument -- 'b'\" >&2; exit 1 ;; *) echo 'Usage: mkfs.test [options] device' >&2; exit 1 ;; esac\n");
+        let tool = discover(&[dir.path().to_path_buf()]).pop().expect("the program of this run");
+        let rows = super::rows(&tool);
+        assert!(rows.iter().find(|row| row.names("-b")).is_some_and(|row| row.takes_value), "-b answered that it requires an argument: {rows:?}");
+        assert!(rows.iter().find(|row| row.names("-f")).is_some_and(|row| !row.takes_value), "-f did not: {rows:?}");
     }
 }

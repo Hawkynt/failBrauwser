@@ -1,0 +1,2 @@
+mkfs.apfs: invalid option -- '-'
+usage: mkfs.apfs [-L label] [-U UUID] [-u UUID] [-F tier2] [-B tier2-blocks] [-sv] device [blocks]

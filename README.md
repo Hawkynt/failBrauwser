@@ -1054,34 +1054,39 @@ the diskette geometry switches `/F:`, `/T:` and `/N:` — this machine has no fl
 them against, so offering them would be guessing; the 3.5″ and 5.25″ *shapes* stay, since they belong
 to the device icon.
 
-**Over there the same table is filled by the tools that will do the work.** Each `mkfs.<type>` this machine
-has is asked for its own usage text (`--help`, and `-h` for a tool that answers only that — which of the
-two a given tool answers has never been read from one), started without a window and ending with this
-instance like every other reading client, and the words that text names become that file system's rows: a switch that
-tool names is offered with the values its own text gives for it, a row whose word the parse cannot find is
-**not** offered for that file system, and a tool whose usage answers nothing readable is offered with no
-options at all, in the words *<program> answered no usage this window can read, so it is run with none*.
-That last answer replaces the flat refusal this window used to give over there — *the options of the format
-table belong to this system's format tool* — which told a Linux user that nothing could be changed and
-named nothing to change it with. The table in this module stays as the fallback for a usage that answers
-nothing readable, so an unreadable tool is neither left without a format nor handed a switch nobody named.
-The file systems offered over there are the ones whose `mkfs.<type>` this machine actually has, which takes
-ReFS out of the offer there instead of meeting a refusal at the moment the format would run. A volume's own
-record naming such a file system does not put it back into that dropdown: the record says what the volume
-**is**, not what this machine could write it into, and a dropdown that offers only refusals is no offer.
-That same page says beside an option grid that stayed empty **which** half is missing — *<program> is not
-on this machine's path, so <file system> is not offered here* where no tool stands, and the *answered no
-usage* words above where one stands and answers nothing readable — because an empty grid with no sentence
-beside it reads as a broken window rather than as an answer. And before either of those questions is asked,
-the device the format would be written on is asked of this machine: one it does not have is refused
-*<device> is no device this machine has to format*, the same words on every machine, so the refusal of a
-format that could never stand there is told without probing what that machine happens to have installed.
-The privileged
-run keeps the same closed gate on both sides: after the program, every argument is a switch that same
-parse named or the one device being written, where the rule before refused every `-` in front of any
-option at all. **None of this has been run on a Linux machine**: no usage text of any `mkfs.<type>` was ever
-read here, so every shape of that parse rests on usage text written down in this repository's tests rather
-than on a tool that answered.
+**Over there every mkfs this machine has, with every option it names.** The dropdown is every
+`mkfs.<type>` program the path and the administrator's folders hold — FAT, FAT32, exFAT, NTFS and UDF first,
+the file systems this program knows by name, then every other one by its type: ext2, ext3, ext4, btrfs, xfs,
+f2fs, nilfs2, jfs, reiserfs, bcachefs, gfs2, ocfs2, hfsplus, apfs, minix and whatever else stands there. Left
+out are only the programs that build an image from a folder instead of formatting a volume (cramfs, jffs2,
+erofs, ubifs), the mount helpers' aliases with a second dot in their name (`mkfs.fuse.bcachefs`), and
+`mkfs.msdos`, which is `mkfs.fat` under another name. Each program is asked for its own usage text, in the C
+locale and through the same reading funnel as every other read — `--help` and `-h` both, and whichever names
+more switches is taken, since `mkfs.gfs2 --help` only points at `-h` — and **every** switch that text names
+is a row of the *Advanced* section: a tick, and an entry beside it for a switch that takes a value, with the
+tool's own words for it. Two shapes of usage are read: a line per switch (`-n LABEL   Set volume name`, as
+dosfstools, exfatprogs, ntfs-3g, btrfs-progs, f2fs-tools and most others print it) and a synopsis of brackets
+(`[-b block-size] [-c|-l filename] [-jnqvDFSV]`, as e2fsprogs, xfsprogs, nilfs-utils, ocfs2-tools and
+apfsprogs print it). Whether a switch takes a value is **measured** where the text does not say it — f2fs
+prints `-l label` exactly as it prints `-f force overwrite` — by starting the tool with that switch alone and
+no device: no format program writes anything without a device, and getopt's own *option requires an argument*
+is the answer that it takes one. A value is passed with its switch or not at all: ticking such a switch keeps
+*Format* shut until the value is typed, and typing a value ticks it. The name entry answers the switch each
+tool names for the volume's label (`-n` of mkfs.fat, `-L` of most, `-l` of f2fs and reiserfs, `--label` of
+udftools, `-v` of hfsplus), so that row stands nowhere else; for the five known file systems the name is first
+held to the label limit and pinned whole in the two text files, as on Windows. A tool that names no label
+switch (minix, gfs2) is formatted without a name, and the entry says so instead of dropping what was typed.
+`mkfs.fat` arrives asking FAT16 and `mkfs.vfat` FAT32 — their `-F` switch ticked with 16 or 32 — because the
+program would otherwise pick the FAT size by the volume's, and a 64 MB stick came out FAT16 when FAT32 was
+chosen. The device the format would be written on is asked of this machine before any tool: one it does not
+have is refused *<device> is no device this machine has to format*, the same words on every machine. The
+privileged run trusts nothing of this: it looks the program up again by its name among the programs this
+machine has, asks it for its usage again, and starts it only with switches that usage names — each followed
+by at most one value that is no switch — and the one device as the last argument. Measured on 2026-11-27 with
+the 22 programs of an Arch Linux machine (tests/fixtures/mkfs holds what each printed): every label row is the
+right one, every program names its rows in under a quarter of a second with the probes run eight at a time,
+and every command built for FAT, FAT32, exFAT and UDF wrote that file system onto an image file; mkfs.ntfs
+refuses an image file as no block device, as it should.
 
 The allocation-unit row follows what the tool **takes**, and on this build that is far less than what its
 usage text lists. Measured on 2026-11-19 by asking `/A:` of the tool on a letter that holds no volume, so the

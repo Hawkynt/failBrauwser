@@ -72,6 +72,9 @@ export XDG_RUNTIME_DIR=$RUNDIR
 export LANG=C.UTF-8 LC_ALL=C.UTF-8 LANGUAGE= TILEWIN_NO_GTK_DIALOGS=1
 # The user's own ~/.ssh/config stays out of the scenarios (Add Server lists its hosts).
 export FAILBRAUWSER_SSH_CONFIG="${FAILBRAUWSER_SSH_CONFIG:-$T/ssh_config}"
+# …and so do this machine's own mkfs programs: a scenario's format window offers the tools the scenario put
+# into this folder, so it answers the same on every machine (README: *Over there every mkfs this machine has*).
+export FAILBRAUWSER_MKFS_PATH="${FAILBRAUWSER_MKFS_PATH:-$T/mkfs}"
 exec dbus-run-session -- bash -c '
   unset DISPLAY
   before=$(ls "$XDG_RUNTIME_DIR" | grep -E "^wayland-[0-9]+$" | sort)

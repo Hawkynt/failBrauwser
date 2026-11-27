@@ -1,23 +1,31 @@
 //! The format window (README: *Formatting a volume*): what the volume is, the file systems this machine
-//! offers for *that* volume in a dropdown, only the options that file system has a switch for, the name the
-//! volume will carry with the shorter one it really holds beside it, and the volume named by hand before
-//! *Format* answers at all. The window formats nothing: *Format* hands the choice over, and the act runs in
-//! `src\ui\drives.rs`, where the volume is marked busy and the answer is told in the words the machine
-//! answered with.
+//! offers for *that* volume in a dropdown, the options of the chosen one, the name the volume will carry with
+//! the shorter one it really holds beside it, and the volume named by hand before *Format* answers at all.
+//! Over here the options are the closed table of this system's format tool; over there every `mkfs.<type>`
+//! this machine has is offered, with every switch its own usage names (README: *Over there every mkfs this
+//! machine has, with every option it names*). The window formats nothing: *Format* hands the choice over, and
+//! the act runs in `src\ui\drives.rs`, where the volume is marked busy and the answer is told in the words
+//! the machine answered with.
 
 use super::window::Window;
 use failbrauwser::drives::{Usage, Volume};
 use failbrauwser::fs::format::human_size;
-use failbrauwser::fsformat::{FormatOption, FileSystem, Shape, Target, Value, Values};
+#[cfg(windows)]
+use failbrauwser::fsformat::{FormatOption, FileSystem, Target, Value, Values};
+#[cfg(not(windows))]
+use failbrauwser::fsformat::{FormatOption, act::ToolChoice, mkfs};
+use failbrauwser::fsformat::Shape;
 use gtk::{glib, prelude::*};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The row of a list that carries no switch at all: the option is left out of the command, so the tool
 /// answers with its own default.
+#[cfg(windows)]
 const OWN: &str = "own";
 
 /// One control of the option grid, with the values it was filled from — which is how it is read back.
+#[cfg(windows)]
 enum Control {
     /// A tick that asks for the switch when it is on.
     Toggle(gtk::CheckButton),
@@ -29,6 +37,7 @@ enum Control {
     Number(gtk::SpinButton),
 }
 
+#[cfg(windows)]
 impl Control {
     fn widget(&self) -> &gtk::Widget {
         match self {
@@ -39,11 +48,28 @@ impl Control {
     }
 }
 
-/// The choices a format window holds, read back when *Format* is pressed.
+/// One switch of a tool over there: the row its usage named, the tick that asks for it, and the entry its
+/// value is typed into where the tool takes one.
+#[cfg(not(windows))]
+struct Switch {
+    row: mkfs::Row,
+    tick: gtk::CheckButton,
+    value: Option<gtk::Entry>,
+}
+
+/// The choices a format window holds over here, read back when *Format* is pressed.
+#[cfg(windows)]
 type Choices = Vec<(FormatOption, Value)>;
 
+/// What *Format* hands the act: over here a file system of the closed table and the choices for it, over
+/// there the tool and its switches.
+#[cfg(windows)]
+pub type Request = (FileSystem, Choices);
+#[cfg(not(windows))]
+pub type Request = ToolChoice;
+
 /// The format window of one volume: the refusal it was refused with, or the choices it offers.
-pub fn show(w: &Rc<Window>, v: &Volume, usage: Option<Usage>, on_format: impl Fn(FileSystem, Choices) + 'static) {
+pub fn show(w: &Rc<Window>, v: &Volume, usage: Option<Usage>, on_format: impl Fn(Request) + 'static) {
     let d = gtk::Dialog::with_buttons(Some(&format!("{} — Format", v.title())), Some(&w.win), gtk::DialogFlags::DESTROY_WITH_PARENT, &[("_Cancel", gtk::ResponseType::Cancel)]);
     d.set_resizable(false);
     let area = d.content_area();
@@ -60,7 +86,7 @@ pub fn show(w: &Rc<Window>, v: &Volume, usage: Option<Usage>, on_format: impl Fn
         return;
     }
 
-    let offered = failbrauwser::fsformat::accepted(v, &offer_of(v));
+    let offered = offer(v);
     if offered.is_empty() {
         area.add(&words("This machine answers no file system this volume could be formatted to.", true));
         d.show_all();
@@ -68,8 +94,12 @@ pub fn show(w: &Rc<Window>, v: &Volume, usage: Option<Usage>, on_format: impl Fn
         return;
     }
 
+    // Over there each tool is asked for its switches once per run, which takes a moment for a tool that names
+    // fifty of them; every tool is asked now, in the background, so the choice finds them ready.
+    #[cfg(not(windows))]
+    mkfs::warm();
     area.add(&words("Formatting writes a new, empty file system onto this volume. Everything on it is gone afterwards.", true));
-    let page = Rc::new(Page::new(v, offered));
+    let page = Rc::new(Page::new(v, &offered));
     area.add(&page.grid);
     let button = page.button.clone();
     button.style_context().add_class("destructive-action");
@@ -84,9 +114,9 @@ pub fn show(w: &Rc<Window>, v: &Volume, usage: Option<Usage>, on_format: impl Fn
         let page = Rc::clone(&page);
         move |d, resp| {
             // The choice leaves through `on_format` alone; the act it starts is not this window's business,
-            // and a window that cannot name a file system has nothing to hand over.
-            if resp == gtk::ResponseType::Accept && let Some(fs) = page.chosen() {
-                on_format(fs, page.values());
+            // and a window that cannot name what it formats to has nothing to hand over.
+            if resp == gtk::ResponseType::Accept && let Some(request) = page.request() {
+                on_format(request);
             }
             d.close();
         }
@@ -94,37 +124,41 @@ pub fn show(w: &Rc<Window>, v: &Volume, usage: Option<Usage>, on_format: impl Fn
     d.show_all();
 }
 
-/// The file systems the volume's own record names, or — where it names none, which is what a volume whose
-// query was refused answers — the offer this machine gives that volume.
-fn offer_of(v: &Volume) -> Vec<String> {
-    // The list is only ever narrowed over there, so the mutability belongs to that half alone.
-    #[cfg_attr(windows, allow(unused_mut))]
-    let mut list = if v.supported_file_systems.is_empty() { failbrauwser::fsformat::offer(v) } else { v.supported_file_systems.clone() };
-    // Over there the record says what the volume **is**, not what this machine could write: a file system no
-    // `mkfs.<type>` is named for leaves the dropdown here, because the act would refuse every choice of it
-    // anyway, and a dropdown that offers a refusal is not an offer (README: *Formatting a volume*).
-    #[cfg(not(windows))]
-    list.retain(|word| match FileSystem::parse(word) { Some(fs) => failbrauwser::fsformat::act::mkfs_program(fs).is_some(), None => true });
-    list
+/// The dropdown's entries, by id and by the words shown: over here the file systems this machine offers for
+/// this volume, over there every format program it has.
+#[cfg(windows)]
+fn offer(v: &Volume) -> Vec<(String, String)> {
+    let named = if v.supported_file_systems.is_empty() { failbrauwser::fsformat::offer(v) } else { v.supported_file_systems.clone() };
+    failbrauwser::fsformat::accepted(v, &named).into_iter().map(|fs| (fs.word().to_string(), fs.word().to_string())).collect()
 }
 
-/// Where a row's values come from: over here the closed format table, over there the tool that will do the
-/// work — the same row names, a different source (README: *Over there the same table is filled by the tools
-/// that will do the work*). Where this volume's copy of this file system stands past the tool's band and the
-/// machine's engine carries it, the engine's own parameters answer the rows (README: the engine paragraph of
-/// *Formatting a volume*).
+/// Over there the record of a volume says what it **is**, not what this machine could write: the dropdown is
+/// every `mkfs.<type>` this machine has, the file systems this program knows by name first, each named by
+/// its word and its program (README: *Over there every mkfs this machine has, with every option it names*).
+#[cfg(not(windows))]
+fn offer(_v: &Volume) -> Vec<(String, String)> {
+    mkfs::tools().into_iter().map(|tool| { let word = tool.word(); (word.clone(), format!("{word} ({})", tool.program)) }).collect()
+}
+
+/// Where a row's values come from over here: the closed format table, or — where this volume's copy of this
+/// file system stands past the tool's band and the machine's engine carries it — the engine's own
+/// parameters (README: the engine paragraph of *Formatting a volume*).
+#[cfg(windows)]
 fn row_values(option: FormatOption, fs: FileSystem, engine: bool) -> Option<Values> {
-    #[cfg(windows)]
-    { if engine { option.values_engine(fs) } else { option.values(fs) } }
-    #[cfg(not(windows))]
-    { let _ = engine; option.values_there(fs) }
+    if engine { option.values_engine(fs) } else { option.values(fs) }
 }
 
-/// The file system the window opens on: the one the volume holds now wherever this machine offers it for
+/// The entry the window opens on: the file system the volume holds now wherever this machine offers it for
 /// this volume — formatting a volume back to what it already is the common case — and otherwise the first
-/// the offer names, which is this module's own order and not the order the machine answered in.
-fn first_choice(v: &Volume, offered: &[FileSystem]) -> FileSystem {
-    FileSystem::parse(&v.fs_type).filter(|fs| offered.contains(fs)).unwrap_or(offered[0])
+/// the offer names.
+fn first_choice(v: &Volume, offered: &[(String, String)]) -> String {
+    // A volume's record names its file system the way its system does (`vfat`, `ntfs`, `ext4`): a known one
+    // is matched by its word, any other by its type.
+    let named = failbrauwser::fsformat::FileSystem::parse(&v.fs_type)
+        .or_else(|| failbrauwser::fsformat::mkfs::known(&v.fs_type.to_lowercase()))
+        .map(|fs| fs.word().to_string())
+        .unwrap_or_else(|| v.fs_type.clone());
+    offered.iter().find(|(id, _)| id.eq_ignore_ascii_case(&named)).unwrap_or(&offered[0]).0.clone()
 }
 
 /// The volume's identity at the top of the window.
@@ -168,15 +202,15 @@ struct Page {
     wanted: String,
     /// The size the offer narrowed itself against, kept because the rows of one file system are answered by
     /// the engine or by the tool depending on it — and the file system can still change in this window.
+    #[cfg(windows)]
     size: u64,
     grid: gtk::Grid,
     chooser: gtk::ComboBoxText,
     /// The option rows the window keeps in front of a person, rebuilt whenever the file system changes.
     options: gtk::Grid,
-    /// The rows inside the collapsible section every other row of the same table stands in, closed until a
-    /// person opens it. Opening it answers nothing to the command: a row behind the line still holds its value
-    /// (README: *Four choices stay in front of you*). The section itself is a child of `grid` and is opened by
-    /// its own expander, which nothing here has to hold on to.
+    /// The rows inside the collapsible section every other row stands in, closed until a person opens it.
+    /// Opening it answers nothing to the command: a row behind the line still holds its value (README: *Four
+    /// choices stay in front of you*).
     more: gtk::Grid,
     name: gtk::Entry,
     /// The shorter name the file system really carries, beside the entry.
@@ -189,35 +223,43 @@ struct Page {
     button: gtk::Button,
     /// Every row of the option grid: its option, the values it was filled from (which is how it is read
     /// back), the control itself, and the words in front of it — both of which answer to [`Page::carries`].
+    #[cfg(windows)]
     controls: RefCell<Vec<(FormatOption, Values, Control, gtk::Label)>>,
+    /// Every switch of the chosen tool, as its usage named it.
+    #[cfg(not(windows))]
+    switches: RefCell<Vec<Switch>>,
 }
 
 impl Page {
-    fn new(v: &Volume, offered: Vec<FileSystem>) -> Page {
+    fn new(v: &Volume, offered: &[(String, String)]) -> Page {
         let grid = gtk::Grid::new();
         grid.set_column_spacing(12);
         grid.set_row_spacing(6);
+        #[cfg(windows)]
         let wanted = match Target::of(v).map(|t| t.letter) {
             // This machine names the volume by its letter, so that letter is what has to be typed.
             Some(letter) => letter.to_uppercase().to_string(),
             // Where no letter names it, its own device does: a wrong device is as fatal as a wrong letter.
             None => v.device.clone(),
         };
+        // Over there a volume is named by its device, so that is what has to be typed.
+        #[cfg(not(windows))]
+        let wanted = v.device.clone();
 
         let chooser = gtk::ComboBoxText::new();
         chooser.set_widget_name("fs-choice");
-        for fs in &offered {
-            chooser.append(Some(fs.word()), fs.word());
+        for (id, text) in offered {
+            chooser.append(Some(id), text);
         }
-        chooser.set_active_id(Some(first_choice(v, &offered).word()));
+        chooser.set_active_id(Some(&first_choice(v, offered)));
 
         let options = gtk::Grid::new();
         options.set_column_spacing(12);
         options.set_row_spacing(6);
 
-        // The rest of the same table, behind a line a person opens. The section is closed when the window
-        // opens because the rows in it are the ones a format rarely needs; opening it changes what is seen
-        // and never what is chosen.
+        // The rest of the options, behind a line a person opens. The section is closed when the window opens
+        // because the rows in it are the ones a format rarely needs; opening it changes what is seen and never
+        // what is chosen. Over there a tool can name fifty switches, so the section scrolls.
         let more = gtk::Grid::new();
         more.set_column_spacing(12);
         more.set_row_spacing(6);
@@ -225,7 +267,12 @@ impl Page {
         advanced.set_widget_name("advanced");
         advanced.set_use_markup(false);
         advanced.set_valign(gtk::Align::Start);
-        advanced.add(&more);
+        let scroller = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroller.set_propagate_natural_height(true);
+        scroller.set_max_content_height(360);
+        scroller.add(&more);
+        advanced.add(&scroller);
 
         let name = gtk::Entry::new();
         name.set_widget_name(FormatOption::VolumeName.field());
@@ -277,24 +324,54 @@ impl Page {
 
         let button = gtk::Button::with_mnemonic("_Format");
 
-        Page { wanted, size: if v.size > 0 { v.size } else { v.drive_size }, grid, chooser, options, more, name, carried, typed, icon, shape, button, controls: RefCell::new(Vec::new()) }
+        Page {
+            wanted,
+            #[cfg(windows)]
+            size: if v.size > 0 { v.size } else { v.drive_size },
+            grid,
+            chooser,
+            options,
+            more,
+            name,
+            carried,
+            typed,
+            icon,
+            shape,
+            button,
+            #[cfg(windows)]
+            controls: RefCell::new(Vec::new()),
+            #[cfg(not(windows))]
+            switches: RefCell::new(Vec::new()),
+        }
     }
 
-    /// The file system the dropdown names, or nothing where it names none.
-    fn chosen(&self) -> Option<FileSystem> {
-        self.chooser.active_id().and_then(|id| FileSystem::parse(id.as_str()))
-    }
-
-    /// The option rows of the chosen file system: every option the table says that file system has a
-    /// switch for, and no row for one it has none for.
-    fn fill(&self) {
-        // Both grids hold rows of the same table, so both are emptied — a row left behind in the closed
-        // section would be a row the choice no longer carries yet still stands there.
+    /// Empties both grids: a row left behind in the closed section would be a row the choice no longer
+    /// carries yet still stands there.
+    fn clear(&self) {
         for holder in [&self.options, &self.more] {
             for child in holder.children() {
                 holder.remove(&child);
             }
         }
+    }
+
+    /// The file system the dropdown names, or nothing where it names none.
+    #[cfg(windows)]
+    fn chosen(&self) -> Option<FileSystem> {
+        self.chooser.active_id().and_then(|id| FileSystem::parse(id.as_str()))
+    }
+
+    /// The tool the dropdown names, or nothing where this machine no longer has it.
+    #[cfg(not(windows))]
+    fn chosen(&self) -> Option<mkfs::Tool> {
+        self.chooser.active_id().and_then(|id| mkfs::find(id.as_str()))
+    }
+
+    /// The option rows of the chosen file system: every option the table says that file system has a
+    /// switch for, and no row for one it has none for.
+    #[cfg(windows)]
+    fn fill(&self) {
+        self.clear();
         self.controls.borrow_mut().clear();
         let Some(fs) = self.chosen() else { return };
         let engine = fs.via_engine(self.size);
@@ -352,15 +429,6 @@ impl Page {
             self.controls.borrow_mut().push((*option, values, control, label));
             if option.in_sight() { y += 1 } else { deep += 1 };
         }
-        // Over there a tool that does not stand, or one that answers no readable usage, fills no row — and it
-        // tells which of the two beside the empty grid, in the README's own words, instead of leaving the page
-        // quietly blank. Over here the format table always answers, so this label never attaches.
-        #[cfg(not(windows))]
-        if let Some(text) = failbrauwser::fsformat::act::mkfs_note(fs) {
-            let l = words(&text, true);
-            l.set_widget_name("mkfs-note");
-            self.options.attach(&l, 0, y, 2, 1);
-        }
         // Rows rebuilt after the window was shown arrive hidden, so they are shown here — a row that is not
         // seen is a row that cannot be chosen. Which of them this choice carries is decided next, and which
         // of them the closed section hides is GTK's own answer to `is_expanded`.
@@ -369,8 +437,65 @@ impl Page {
         self.sync();
     }
 
+    /// The switches of the chosen tool: every one its usage names, as a tick, and with an entry for its value
+    /// where the tool answered that it takes one — all of them inside the section that opens. The row the
+    /// tool names for the label is answered by the name entry and stands nowhere else. `mkfs.fat` and
+    /// `mkfs.msdos` arrive asking FAT16 and `mkfs.vfat` FAT32, the file systems their words name, and a person
+    /// can change either (README: *Over there every mkfs this machine has, with every option it names*).
+    #[cfg(not(windows))]
+    fn fill(&self) {
+        self.clear();
+        self.switches.borrow_mut().clear();
+        let Some(tool) = self.chosen() else { return };
+        let rows = mkfs::rows(&tool);
+        let label_row = mkfs::label_row(&rows).cloned();
+        let preset = match tool.kind.as_str() {
+            "fat" | "msdos" => Some(("-F", "16")),
+            "vfat" => Some(("-F", "32")),
+            _ => None,
+        };
+        let mut at = 0;
+        for row in rows {
+            if label_row.as_ref() == Some(&row) { continue; }
+            let switch = mkfs::spelling(&row).to_string();
+            let tick = gtk::CheckButton::with_label(&row.spellings.join("  "));
+            tick.set_widget_name(&format!("flag:{switch}"));
+            tick.set_tooltip_text(Some(&row.words));
+            tick.set_valign(gtk::Align::Start);
+            self.more.attach(&tick, 0, at, 1, 1);
+            let value = row.takes_value.then(|| {
+                let entry = gtk::Entry::new();
+                entry.set_widget_name(&format!("value:{switch}"));
+                entry.set_width_chars(16);
+                entry.set_valign(gtk::Align::Start);
+                self.more.attach(&entry, 1, at, 1, 1);
+                entry
+            });
+            let said = words(&row.words, false);
+            said.style_context().add_class("dim-label");
+            said.set_max_width_chars(44);
+            self.more.attach(&said, 2, at, 1, 1);
+            if let (Some((name, preset)), Some(entry)) = (preset, value.as_ref()) && row.names(name) {
+                entry.set_text(preset);
+                tick.set_active(true);
+            }
+            self.switches.borrow_mut().push(Switch { row, tick, value });
+            at += 1;
+        }
+        // A tool whose usage this window cannot read is offered all the same, with no switch at all — and the
+        // page says so instead of quietly showing nothing.
+        if self.switches.borrow().is_empty() {
+            let l = words(&format!("{} answered no usage this window can read, so it is run with none", tool.program), true);
+            l.set_widget_name("mkfs-note");
+            self.options.attach(&l, 0, 0, 2, 1);
+        }
+        self.options.show_all();
+        self.more.show_all();
+    }
+
     /// Whether quick is ticked, which is what takes the pass count away (README: *Formatting a volume*:
     /// "a pass count is ignored once quick is ticked"). A file system with no quick row answers false.
+    #[cfg(windows)]
     fn quick_is_on(&self) -> bool {
         self.controls.borrow().iter().find(|(o, _, _, _)| *o == FormatOption::Quick).is_some_and(|(_, _, control, _)| matches!(control, Control::Toggle(c) if c.is_active()))
     }
@@ -378,11 +503,13 @@ impl Page {
     /// Whether this option is carried by the choice as it stands: the tool states that `/Q` overrides the
     /// pass count, so a quick format has no pass count at all — the window takes that control away rather
     /// than let a row stand there and be refused later.
+    #[cfg(windows)]
     fn carries(&self, option: FormatOption) -> bool {
         !(option == FormatOption::Overwrite && self.quick_is_on())
     }
 
     /// Shows and hides the rows the choice carries, words and control together.
+    #[cfg(windows)]
     fn sync(&self) {
         for (option, _, control, label) in self.controls.borrow().iter() {
             let shown = self.carries(*option);
@@ -391,9 +518,11 @@ impl Page {
         }
     }
 
-    /// The values the controls hold now, in the table's order and without the options the tool is left to
-    /// answer for itself.
-    fn values(&self) -> Choices {
+    /// What *Format* hands over: the file system and the values the controls hold now, in the table's order
+    /// and without the options the tool is left to answer for itself.
+    #[cfg(windows)]
+    fn request(&self) -> Option<Request> {
+        let fs = self.chosen()?;
         let mut out = vec![(FormatOption::VolumeName, Value::Text(self.name.text().to_string()))];
         // The icon box carries the shape it will draw, by the name that shape's picture travels under; a box
         // that is not ticked contributes nothing at all, and no file is written.
@@ -419,11 +548,25 @@ impl Page {
                 out.push((*option, value));
             }
         }
-        out
+        Some((fs, out))
+    }
+
+    /// What *Format* hands over there: the tool, every ticked switch with the value typed for it, the name,
+    /// and the icon's shape where its box is ticked.
+    #[cfg(not(windows))]
+    fn request(&self) -> Option<Request> {
+        let tool = self.chosen()?;
+        let picks = self.switches.borrow().iter().filter(|switch| switch.tick.is_active()).map(|switch| {
+            let value = switch.value.as_ref().map(|entry| entry.text().to_string()).filter(|text| !text.is_empty());
+            (mkfs::spelling(&switch.row).to_string(), value)
+        }).collect();
+        let icon = if self.icon.is_active() { self.shape.active_id().and_then(|id| Shape::parse(id.as_str())) } else { None };
+        Some(ToolChoice { program: tool.program, picks, name: self.name.text().to_string(), icon })
     }
 
     /// The words beside the name entry, and whether *Format* answers: a name the file system cannot carry
     /// is refused beside the entry, and the volume has to be named by hand before the button is reachable.
+    #[cfg(windows)]
     fn mark(&self) {
         let typed_name = self.name.text().to_string();
         let plan = self.chosen().map(|fs| (failbrauwser::fsformat::name_plan(fs, &typed_name), fs));
@@ -437,6 +580,40 @@ impl Page {
         let named = !self.wanted.is_empty() && self.typed.text().trim().eq_ignore_ascii_case(&self.wanted);
         let name_ok = plan.as_ref().is_some_and(|(p, _)| p.is_ok());
         self.button.set_sensitive(self.chosen().is_some() && named && name_ok);
+    }
+
+    /// The same over there: a file system this program knows answers the name by its own label rule, any
+    /// other one takes the name as typed through its label switch — or says that it has none — and a ticked
+    /// switch that takes a value keeps *Format* shut until its value is typed.
+    #[cfg(not(windows))]
+    fn mark(&self) {
+        let typed_name = self.name.text().to_string();
+        let tool = self.chosen();
+        let mut ok = tool.is_some();
+        let mut said = String::new();
+        if let Some(tool) = &tool {
+            match tool.known() {
+                Some(fs) => match failbrauwser::fsformat::name_plan(fs, &typed_name) {
+                    Ok(p) if p.pinned => said = format!("the volume itself carries “{}”, which is all that {} holds of {} characters", p.label, fs.word(), fs.label_limit()),
+                    Ok(p) if p.label.is_empty() && !p.called.is_empty() => said = "the volume gets no name at all".into(),
+                    Ok(_) => {}
+                    Err(why) => { said = why; ok = false; }
+                },
+                None if typed_name.chars().any(char::is_control) => { said = "a name holds no control character".into(); ok = false; }
+                None => {}
+            }
+            if ok && !typed_name.trim().is_empty() && mkfs::label_row(&mkfs::rows(tool)).is_none() {
+                said = format!("{} names no switch for a volume label; leave the name empty", tool.program);
+                ok = false;
+            }
+            if ok && let Some(switch) = self.switches.borrow().iter().find(|switch| switch.tick.is_active() && switch.value.as_ref().is_some_and(|entry| entry.text().is_empty())) {
+                said = format!("{} takes a value: type it, or untick the switch", mkfs::spelling(&switch.row));
+                ok = false;
+            }
+        }
+        self.carried.set_text(&said);
+        let named = !self.wanted.is_empty() && self.typed.text().trim().eq_ignore_ascii_case(&self.wanted);
+        self.button.set_sensitive(ok && named);
     }
 
     /// The window answers while it is driven: the option rows follow the file system, and the name, the
@@ -464,6 +641,7 @@ impl Page {
     /// The ticks of the rows just filled: each one can change which rows the choice carries, so it brings
     /// the grid and the button back into line. Wired again for every fill, because those rows are new
     /// widgets each time.
+    #[cfg(windows)]
     fn connect_toggles(self: &Rc<Page>) {
         for control in self.controls.borrow().iter().map(|(_, _, control, _)| control) {
             let c = match control {
@@ -481,9 +659,38 @@ impl Page {
             });
         }
     }
+
+    /// Over there a tick and a typed value each bring the button back into line, and typing a value ticks the
+    /// switch it belongs to, since a value is only ever typed to be passed.
+    #[cfg(not(windows))]
+    fn connect_toggles(self: &Rc<Page>) {
+        for switch in self.switches.borrow().iter() {
+            switch.tick.connect_toggled({
+                let page = Rc::downgrade(self);
+                move |_| {
+                    if let Some(page) = page.upgrade() {
+                        page.mark();
+                    }
+                }
+            });
+            if let Some(entry) = &switch.value {
+                let tick = switch.tick.clone();
+                entry.connect_changed({
+                    let page = Rc::downgrade(self);
+                    move |entry| {
+                        if !entry.text().is_empty() && !tick.is_active() { tick.set_active(true); }
+                        if let Some(page) = page.upgrade() {
+                            page.mark();
+                        }
+                    }
+                });
+            }
+        }
+    }
 }
 
 /// A list to choose from, with the row that leaves the option out of the command in front of it.
+#[cfg(windows)]
 fn list_control(items: &[(String, String)]) -> gtk::ComboBoxText {
     let c = gtk::ComboBoxText::new();
     c.append(Some(OWN), "(the tool's own choice)");
@@ -495,6 +702,7 @@ fn list_control(items: &[(String, String)]) -> gtk::ComboBoxText {
 }
 
 /// What a control's values are, in the words a tooltip answers with.
+#[cfg(windows)]
 fn hint(values: &Values) -> String {
     match values {
         Values::Toggle | Values::InvertedToggle => "off leaves the option out of the command".into(),

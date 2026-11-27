@@ -867,7 +867,7 @@ impl DrivesPage {
     fn format(&self, v: &Volume, usage: Option<Usage>) {
         if let Some((w, _)) = self.context() {
             let (win, vol) = (Rc::downgrade(&w), v.clone());
-            super::format::show(&w, v, usage, move |fs, chosen| format_volume(win.clone(), &vol, fs, chosen));
+            super::format::show(&w, v, usage, move |request| format_volume(win.clone(), &vol, request));
         }
     }
 
@@ -1069,7 +1069,7 @@ pub fn show_properties(w: &Rc<Window>, pane: &Rc<Pane>, v: &Volume, usage: Optio
                 move |_| {
                     let Some(w) = win.upgrade() else { return };
                     let (act_on, act_vol) = (win.clone(), vol.clone());
-                    super::format::show(&w, &vol, u, move |fs, chosen| format_volume(act_on.clone(), &act_vol, fs, chosen));
+                    super::format::show(&w, &vol, u, move |request| format_volume(act_on.clone(), &act_vol, request));
                 }
             });
         }
@@ -1248,11 +1248,17 @@ fn rename_volume(win: Weak<Window>, v: &Volume, name: &str, on_answer: impl Fn(R
 /// Formats a volume off the UI thread (README: *Formatting a volume*) with the choice its format window
 /// answered, the volume marked busy while the act runs. What comes back is the machine's own words, because
 /// the tool that wrote the file system is the one that refused to.
-fn format_volume(win: Weak<Window>, v: &Volume, fs: failbrauwser::fsformat::FileSystem, chosen: Vec<(failbrauwser::fsformat::FormatOption, failbrauwser::fsformat::Value)>) {
+fn format_volume(win: Weak<Window>, v: &Volume, request: super::format::Request) {
     let (key, vol) = (busy_key(v), v.clone());
     set_busy(&key, true);
+    // Over here the window hands over a file system of the closed table with its choices, over there the
+    // tool it picked with its switches (README: *Formatting a volume*).
+    #[cfg(windows)]
+    let act = move || failbrauwser::fsformat::act::format(&vol, request.0, &request.1);
+    #[cfg(not(windows))]
+    let act = move || failbrauwser::fsformat::act::format_with(&vol, &request);
     glib::spawn_future_local(async move {
-        let answer = gio::spawn_blocking(move || failbrauwser::fsformat::act::format(&vol, fs, &chosen)).await.map_err(|_| "the format run ended".to_string()).and_then(|r| r);
+        let answer = gio::spawn_blocking(act).await.map_err(|_| "the format run ended".to_string()).and_then(|r| r);
         set_busy(&key, false);
         match answer {
             // The answer is the act's own words either way (README: *Formatting a volume* — the answer

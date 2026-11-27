@@ -15,7 +15,11 @@ use super::{Target, format_argv};
 /// The shape of a switch's allowed values, which is what the privileged guard reads the table by.
 #[cfg(windows)]
 use super::Values;
-use super::{FormatOption, FileSystem, NamePlan, Shape, Value, accepted, carried_name, holds_our_own_image, icon, name_plan, refusal, tool_file_systems};
+#[cfg(any(windows, test))]
+use super::carried_name;
+#[cfg(windows)]
+use super::{accepted, tool_file_systems};
+use super::{FormatOption, FileSystem, NamePlan, Shape, Value, holds_our_own_image, icon, name_plan, refusal};
 use crate::drives::Volume;
 use std::path::{Path, PathBuf};
 
@@ -110,12 +114,13 @@ fn admin_rename_arguments(volume: &Volume, fs: FileSystem, typed: &str, label: &
 
 /// The format of one volume: the gate first, then the closed command, then the privileged run of this
 /// program's own file. The words that come back are the format tool's own, so a refusal is the machine's
-/// and never an invented one.
+/// and never an invented one. Over there a format is a choice of tool and its switches instead
+/// ([`format_with`]).
+#[cfg(windows)]
 pub fn format(volume: &Volume, fs: FileSystem, chosen: &[(FormatOption, Value)]) -> Result<String, String> {
     if let Some(why) = refusal(volume) { return Err(format!("This volume cannot be formatted: {why}.")); }
     let image = std::env::current_exe().map_err(|e| format!("failBrauwser cannot name its own file: {e}"))?;
     if holds_our_own_image(volume, &image) { return Err("This volume holds the file failBrauwser runs from, so formatting it here would end this program mid-format.".into()); }
-    #[cfg(windows)]
     let arguments = {
         let named = tool_file_systems().iter().map(|known| known.word().to_string()).collect::<Vec<_>>();
         if !accepted(volume, &named).contains(&fs) { return Err(format!("{} is not offered for “{}”.", fs.word(), volume.title())); }
@@ -126,18 +131,66 @@ pub fn format(volume: &Volume, fs: FileSystem, chosen: &[(FormatOption, Value)])
         let arguments = if fs.via_engine(target.size) { carry_engine_name(engine_format_arguments(volume, fs, chosen)?, fs, chosen)? } else { carry_name(format_argv(target, fs, chosen)?, fs, chosen)? };
         carry_mark(arguments, chosen)?
     };
-    #[cfg(not(windows))]
-    let arguments = {
-        // The device and the table answer before the machine's offer does: the words that refuse a device
-        // which is not there are the same on every machine, and the offer of the tools this machine has is
-        // only asked where the format could really stand (README: *Formatting a volume*).
-        let arguments = carry_name(linux_format_arguments(volume, fs, chosen)?, fs, chosen)?;
-        let named = tool_file_systems().iter().map(|known| known.word().to_string()).collect::<Vec<_>>();
-        if !accepted(volume, &named).contains(&fs) { return Err(format!("{} is not offered for “{}”.", fs.word(), volume.title())); }
-        arguments
-    };
     let answer = elevated(FORMAT, &arguments)?;
     Ok(format_words(volume, fs.word(), chosen, &answer))
+}
+
+/// A format over there as the window hands it over: the program, every switch chosen with the value given
+/// for it, the name typed, and the shape of the device icon where its box was ticked (README: *Over there
+/// every mkfs this machine has, with every option it names*).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolChoice {
+    pub program: String,
+    pub picks: Vec<(String, Option<String>)>,
+    pub name: String,
+    pub icon: Option<Shape>,
+}
+
+/// The format of one volume over there: the gate, the command of the chosen tool, and the privileged run of
+/// this program's own file, which asks that tool for its switches again before it starts it.
+#[cfg(not(windows))]
+pub fn format_with(volume: &Volume, choice: &ToolChoice) -> Result<String, String> {
+    if let Some(why) = refusal(volume) { return Err(format!("This volume cannot be formatted: {why}.")); }
+    let image = std::env::current_exe().map_err(|e| format!("failBrauwser cannot name its own file: {e}"))?;
+    if holds_our_own_image(volume, &image) { return Err("This volume holds the file failBrauwser runs from, so formatting it here would end this program mid-format.".into()); }
+    let (word, arguments) = tool_format_arguments(volume, choice)?;
+    let answer = elevated(FORMAT, &arguments)?;
+    let mut chosen = vec![(FormatOption::VolumeName, Value::Text(choice.name.clone()))];
+    if let Some(shape) = choice.icon { chosen.push((FormatOption::DeviceIcon, Value::Text(shape.asset().to_string()))); }
+    Ok(format_words(volume, &word, &chosen, &answer))
+}
+
+/// The command of a format over there, and the word of the file system it writes. The device answers first,
+/// in words that are the same on every machine, then the tool, then the switches: each one chosen has to be
+/// one the tool's own usage names, and the name typed travels as the tool's own label switch — shortened to
+/// what a file system this program knows can hold, whose longer name the pin then carries.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn tool_format_arguments(volume: &Volume, choice: &ToolChoice) -> Result<(String, Vec<String>), String> {
+    if volume.device.is_empty() { return Err("this volume names no device to format".into()); }
+    if !Path::new(&volume.device).exists() { return Err(format!("{} is no device this machine has to format", volume.device)); }
+    let tool = super::mkfs::find(&choice.program).ok_or_else(|| format!("{} is not on this machine's path, so it is not offered here", choice.program))?;
+    let rows = super::mkfs::rows(&tool);
+    Ok((tool.word(), command_of(&tool, &rows, volume, choice)?))
+}
+
+/// The command of one format with that tool and the rows it answered with.
+fn command_of(tool: &super::mkfs::Tool, rows: &[super::mkfs::Row], volume: &Volume, choice: &ToolChoice) -> Result<Vec<String>, String> {
+    let mut picks = choice.picks.clone();
+    if let Some((switch, _)) = picks.iter().find(|(switch, _)| !rows.iter().any(|row| row.names(switch))) {
+        return Err(format!("{switch} is not a switch {}'s own usage names", tool.program));
+    }
+    let typed = choice.name.trim();
+    if !typed.is_empty() {
+        let label = match tool.known() { Some(fs) => name_plan(fs, typed)?.label, None => typed.to_string() };
+        if !label.is_empty() {
+            let row = super::mkfs::label_row(rows).ok_or_else(|| format!("{} names no switch for a volume label, so the format cannot name the volume; leave the name empty", tool.program))?;
+            picks.retain(|(switch, _)| !row.names(switch));
+            picks.push((super::mkfs::spelling(row).to_string(), Some(label)));
+        }
+    }
+    let command = super::mkfs::command(&tool.program, &picks, &volume.device);
+    super::mkfs::guard(&command, rows)?;
+    Ok(command)
 }
 
 /// The words one format answers: the format tool's own, joined with those of the device-icon act when the
@@ -159,26 +212,10 @@ fn format_words(volume: &Volume, fs: &str, chosen: &[(FormatOption, Value)], too
     }
 }
 
-/// The command of a format over there: the `mkfs.<type>` program, the switches of the row-table that the
-/// tool's **own usage** named, and the device at the end. The table answers first — a row with no bare
-/// alias there is refused, never quietly dropped — then the device the format would be written on, then the
-/// tool and its usage (README: *Over there the same table is filled by the tools that will do the work*).
-/// Never run on this machine, and recorded as such.
-pub fn linux_format_arguments(volume: &Volume, fs: FileSystem, chosen: &[(FormatOption, Value)]) -> Result<Vec<String>, String> {
-    let program = mkfs_program(fs).ok_or_else(|| format!("no mkfs program is named for {} over there", fs.word()))?;
-    if volume.device.is_empty() { return Err("this volume names no device to format".into()); }
-    for (option, _) in chosen {
-        if matches!(option, FormatOption::VolumeName | FormatOption::DeviceIcon) { continue; }
-        if super::mkfs::alias(*option, fs).is_none() { return Err(format!("{} is not carried over there: {program} names no measured switch for it", option.label())); }
-    }
-    if !Path::new(&volume.device).exists() { return Err(format!("{} is no device this machine has to format", volume.device)); }
-    let rows = super::mkfs::rows(fs).ok_or_else(|| format!("{program} is not on this machine's path, so {} is not offered here", fs.word()))?;
-    super::mkfs::build(program, fs, &volume.device, &rows, chosen)
-}
-
 /// The command of a format with the one name its tool's own switch cannot carry. The switches of the table
 /// stay as they were built, and a name the tool would refuse is handed over as [`NAME`] instead, so the tool
 /// is never started with an argument it rejects and the same privileged run writes that name afterwards.
+#[cfg(any(windows, test))]
 fn carry_name(arguments: Vec<String>, fs: FileSystem, chosen: &[(FormatOption, Value)]) -> Result<Vec<String>, String> {
     let Some(label) = carried_name(fs, chosen)? else { return Ok(arguments) };
     let mut carried = arguments;
@@ -203,40 +240,6 @@ fn carry_mark(arguments: Vec<String>, chosen: &[(FormatOption, Value)]) -> Resul
 #[cfg_attr(not(windows), allow(dead_code))]
 fn encryption_arguments(letter: char) -> [String; 2] {
     ["/E".into(), format!("{}:\\", letter.to_ascii_uppercase())]
-}
-
-/// The program that writes a new file system of this kind there. Never run here, so this is the tools'
-/// documented naming rather than a measured answer; a distribution without one gets its own refusal.
-pub fn mkfs_program(fs: FileSystem) -> Option<&'static str> {
-    match fs {
-        FileSystem::Fat => Some("mkfs.fat"),
-        FileSystem::Fat32 => Some("mkfs.vfat"),
-        FileSystem::ExFat => Some("mkfs.exfat"),
-        FileSystem::Ntfs => Some("mkfs.ntfs"),
-        FileSystem::Udf => Some("mkfs.udf"),
-        FileSystem::ReFs => None,
-    }
-}
-
-/// The words a format page over there stands beside an option grid that stayed empty: the rows there are
-/// filled by the tools themselves, and when nothing filled them the page says **why** rather than going
-/// quietly blank. A tool that does not stand and a tool that answers nothing readable are different answers
-/// with different fixes, so they get different words (README: *Formatting a volume*).
-pub fn mkfs_note(fs: FileSystem) -> Option<String> {
-    let program = mkfs_program(fs)?;
-    note_words(program, fs.word(), super::mkfs::rows(fs).as_deref())
-}
-
-/// The two answers taken as given rather than read from a machine, so the choice between them is measured
-/// here: `None` rows means no tool stands on the path, an empty one that the tool stands and answers no
-/// usage this window can read, and any row at all means the grid needs no words beside it. The first of the
-/// two sentences is the same one the act refuses with, so the window and the act tell it in one wording.
-fn note_words(program: &str, word: &str, rows: Option<&[super::mkfs::Row]>) -> Option<String> {
-    match rows {
-        None => Some(format!("{program} is not on this machine's path, so {word} is not offered here")),
-        Some([]) => Some(format!("{program} answered no usage this window can read, so it is run with none")),
-        Some(_) => None,
-    }
 }
 
 /// The program that writes a volume's name there, and where the name goes among its arguments. The tools'
@@ -474,20 +477,18 @@ fn run_format(arguments: &[String]) -> Result<String, String> {
     #[cfg(not(windows))]
     {
         if mark { return Err("no program this feature names writes an encryption mark over there, so the mark is not offered there".into()); }
+        // Over there the name travels as the tool's own label switch, never as an argument of the act.
+        if named.is_some() { return Err(format!("{NAME} is not taken over there: the tool's own label switch carries the name.")); }
         let Some(program) = command.first() else { return Err("No format command was given.".into()) };
-        if !program.starts_with("mkfs.") || fs_of_mkfs(program).is_none() { return Err(format!("{program:?} is not a format program this feature names.")); }
-        // The guard asks the tool again — the usage of the tool is the switch list, and this run does not
-        // trust a copy that travelled through the machine's command line (README: *Formatting a volume*).
-        let rows = fs_of_mkfs(program).and_then(super::mkfs::rows).unwrap_or_default();
-        super::mkfs::guard(&command, &rows)?;
-        let words = run_tool_as_read(&command)?;
-        // The device stands at the end of every command the table builds, and the guard has just held this
-        // list to exactly one device — so the last argument is the one the name is written at.
-        let device = command.last().map(String::as_str).unwrap_or_default();
-        name_written_after(words, named.as_deref(), |label| {
-            let fs = fs_of_mkfs(program).ok_or_else(|| format!("{program:?} names no file system whose name tool this feature knows."))?;
-            label_arguments(fs, device, label).ok_or_else(|| format!("no program is named that writes the name of a {} volume there.", fs.word())).and_then(|tool| run_tool_as_read(&tool))
-        })
+        // The program is looked up again here, by its name, among the format programs this machine has —
+        // never started from a path that travelled through the command line — and asked for its usage
+        // again, since that usage is the switch list and this run does not trust a copy of it (README:
+        // *Formatting a volume*).
+        let tool = super::mkfs::find(program).filter(|tool| tool.program == *program).ok_or_else(|| format!("{program:?} is not a format program this machine has."))?;
+        super::mkfs::guard(&command, &super::mkfs::named_switches(&tool))?;
+        let mut run = command.clone();
+        run[0] = tool.path.to_string_lossy().to_string();
+        run_tool_as_read(&run)
     }
 }
 
@@ -662,19 +663,13 @@ fn mark_encrypted(words: String, letter: char) -> String {
 /// The name the run writes for itself, once the format answered success: this machine's own label call here,
 /// the file system's own label program over there. A volume that was formatted and then refused its name is
 /// told as the half-act it is, since the format itself did happen and the name is the smaller of the two.
+#[cfg(windows)]
 fn name_written_after(words: String, named: Option<&str>, write: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
     let Some(label) = named else { return Ok(words) };
     match write(label) {
         Ok(answer) => Ok(format!("{words}\n{answer}")),
         Err(why) => Ok(format!("{words}\nThe volume was formatted; its name was not written: {why}")),
     }
-}
-
-/// The file system whose `mkfs` program this is, which is the only trace of it in the command over there.
-/// Never read on this machine.
-#[cfg_attr(windows, allow(dead_code))]
-fn fs_of_mkfs(program: &str) -> Option<FileSystem> {
-    FileSystem::all().iter().copied().find(|fs| mkfs_program(*fs) == Some(program))
 }
 
 /// Whether the text is a bare drive letter with its colon and nothing else, as the format command names
@@ -938,26 +933,35 @@ mod tests {
         assert_eq!(label_arguments(FileSystem::ExFat, "/dev/sdb1", "Stick").unwrap(), ["exfatlabel", "/dev/sdb1", "Stick"]);
         assert_eq!(label_arguments(FileSystem::Fat32, "/dev/sdc1", "CARD").unwrap(), ["mlabel", "-i/dev/sdc1", "::CARD"]);
         assert_eq!(label_arguments(FileSystem::ReFs, "/dev/sdd1", "X"), None, "no tool is named there for a file system that has none");
-        assert_eq!(mkfs_program(FileSystem::Fat32), Some("mkfs.vfat"));
-        assert_eq!(mkfs_program(FileSystem::ReFs), None);
-        assert_eq!(mkfs_note(FileSystem::ReFs), None, "no program is named for ReFS, so there is no tool to be missing — and no note");
         // A device this machine does not have is refused in the same words on every machine, before the tools
-        // over there are asked whether they stand at all. The command itself is the mkfs module's own claim,
-        // measured there against usage texts; what is measured here is the order of the gates.
-        let absent = linux_format_arguments(&Volume { device: "/dev/no-such-fake-photos".into(), fs_type: "exFAT".into(), ..Default::default() }, FileSystem::ExFat, &[]).unwrap_err();
+        // over there are asked whether they stand at all.
+        let choice = ToolChoice { program: "mkfs.exfat".into(), ..Default::default() };
+        let absent = tool_format_arguments(&Volume { device: "/dev/no-such-fake-photos".into(), fs_type: "exFAT".into(), ..Default::default() }, &choice).unwrap_err();
         assert_eq!(absent, "/dev/no-such-fake-photos is no device this machine has to format");
-        assert!(linux_format_arguments(&Volume { fs_type: "exFAT".into(), ..Default::default() }, FileSystem::ExFat, &[]).is_err(), "a volume with no device name has nothing to format");
+        assert!(tool_format_arguments(&Volume { fs_type: "exFAT".into(), ..Default::default() }, &choice).is_err(), "a volume with no device name has nothing to format");
     }
 
-    /// The empty option grid over there tells which half of the tool is missing: no tool on the path, a tool
-    /// whose usage answers nothing readable, or a tool that names its switches and needs no words beside it
-    /// (README: *Formatting a volume*).
+    /// The command over there names the chosen switches of the tool's own usage, the name through the
+    /// tool's own label switch — shortened to what a file system this program knows can hold — and the
+    /// device last; a switch the usage never named is refused, and so is a name for a tool with no label.
     #[test]
-    fn the_empty_page_over_there_says_which_half_of_the_tool_is_missing() {
-        assert_eq!(note_words("mkfs.exfat", "exfat", None).unwrap(), "mkfs.exfat is not on this machine's path, so exfat is not offered here", "the window and the act say the missing tool in one wording");
-        assert_eq!(note_words("mkfs.exfat", "exfat", Some(&[])).unwrap(), "mkfs.exfat answered no usage this window can read, so it is run with none");
-        let one_line = crate::fsformat::mkfs::parse("-Q, --quick   Quick format - does not initialize the MFT zone");
-        assert_eq!(note_words("mkfs.ntfs", "ntfs", Some(&one_line)), None, "a tool that names its own lines leaves no reason to say beside them");
+    fn the_command_over_there_is_the_tool_its_named_switches_its_label_and_the_device() {
+        let rows = crate::fsformat::mkfs::parse("Usage: mkfs.fat [OPTIONS] TARGET\n  -F SIZE   Select FAT size SIZE (12, 16 or 32)\n  -c        Check for bad blocks\n  -n LABEL  Set volume name to LABEL (up to 11 characters long)\n");
+        let fat = crate::fsformat::mkfs::Tool { kind: "vfat".into(), program: "mkfs.vfat".into(), path: PathBuf::from("/usr/bin/mkfs.vfat") };
+        let stick = Volume { device: "/dev/sdb1".into(), fs_type: "vfat".into(), ..Default::default() };
+        let choice = ToolChoice { program: "mkfs.vfat".into(), picks: vec![("-F".into(), Some("32".into())), ("-c".into(), None)], name: "Family Pictures 2026".into(), icon: None };
+        let command = command_of(&fat, &rows, &stick, &choice).unwrap();
+        assert_eq!(command[..5], ["mkfs.vfat", "-F", "32", "-c", "-n"], "{command:?}");
+        assert_eq!(command.last().map(String::as_str), Some("/dev/sdb1"));
+        assert!(command[5].len() <= 11, "FAT32 holds eleven characters of the name: {command:?}");
+        let other = ToolChoice { picks: vec![("-Z".into(), None)], ..choice.clone() };
+        assert!(command_of(&fat, &rows, &stick, &other).unwrap_err().contains("-Z"), "a switch the usage never named");
+        let unlabelled = crate::fsformat::mkfs::parse("Usage: mkfs.minix [options] device\n  -c  check the device for bad blocks\n");
+        let minix = crate::fsformat::mkfs::Tool { kind: "minix".into(), program: "mkfs.minix".into(), path: PathBuf::from("/usr/bin/mkfs.minix") };
+        let named = ToolChoice { program: "mkfs.minix".into(), name: "Data".into(), ..Default::default() };
+        assert!(command_of(&minix, &unlabelled, &stick, &named).unwrap_err().contains("no switch for a volume label"));
+        let plain = ToolChoice { program: "mkfs.minix".into(), ..Default::default() };
+        assert_eq!(command_of(&minix, &unlabelled, &stick, &plain).unwrap(), ["mkfs.minix", "/dev/sdb1"], "no name, no label switch needed");
     }
 
     /// The act is refused before a command exists wherever the gate refuses the volume, and a name the
@@ -966,7 +970,10 @@ mod tests {
     fn no_act_exists_for_a_volume_the_gate_refuses() {
         let optical = Volume { device: "q:".into(), fs_type: "exFAT".into(), optical: true, drive_size: 64_160_400_896, size: 64_160_400_896, ..Default::default() };
         assert!(rename(&optical, "Name").unwrap_err().contains("optical"));
+        #[cfg(windows)]
         assert!(format(&optical, FileSystem::ExFat, &[]).unwrap_err().contains("optical"));
+        #[cfg(not(windows))]
+        assert!(format_with(&optical, &ToolChoice::default()).unwrap_err().contains("optical"));
         let tiny = Volume { device: "q:".into(), fs_type: "exFAT".into(), drive_size: 1_000, ..Default::default() };
         assert!(rename(&tiny, "Name").unwrap_err().contains("size"));
         let unnamed = Volume { device: "q:".into(), fs_type: "ext4".into(), drive_size: 64_160_400_896, size: 64_160_400_896, ..Default::default() };
@@ -986,20 +993,6 @@ mod tests {
         let code = crate::win::storage::set_label("Z:\\", "Nothing").unwrap_err();
         assert_ne!(code, 5, "a drive that is not there is a refusal of the name's target, not of the rights");
         assert_ne!(code, 0, "a refusal answers with the machine's code");
-    }
-
-    /// An option the table carries no switch for over there is refused rather than quietly dropped: the row
-    /// was filled from the chosen file system, and if the choice still names one the table has none for, the
-    /// act says so in its own words. The alias gate answers before this machine is asked for its tools, so
-    /// the words are the same wherever the test runs.
-    #[test]
-    #[cfg(not(windows))]
-    fn an_option_nothing_carries_over_there_is_refused_there_too() {
-        let volume = Volume { device: "/dev/sdb1".into(), fs_type: "exFAT".into(), drive_size: 64_160_400_896, size: 64_160_400_896, ..Default::default() };
-        let why = format(&volume, FileSystem::ExFat, &[(AllocationUnit, Bytes(4096))]).unwrap_err();
-        assert!(why.contains("not carried over there"), "{why}");
-        let why = linux_format_arguments(&volume, FileSystem::ExFat, &[(AllocationUnit, Bytes(4096))]).unwrap_err();
-        assert!(why.contains("mkfs.exfat names no measured switch"), "{why}");
     }
 
     #[test]

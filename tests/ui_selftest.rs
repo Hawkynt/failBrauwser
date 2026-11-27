@@ -665,6 +665,21 @@ fn renaming_and_formatting_a_volume() {
     run("drive_format.fbt", |t| {
         std::fs::create_dir_all(t.join("inside")).unwrap();
         std::fs::write(t.join("backup.ntfs"), "fake image").unwrap();
+        // Over there the format window offers the mkfs programs of the harness's own folder: three stand-ins
+        // that answer --help with the usage the real tools printed, and refuse everything else as a tool does
+        // that was given no device. The act refuses the stand-in volumes before any of them would start.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let tools = t.join("mkfs");
+            std::fs::create_dir_all(&tools).unwrap();
+            let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mkfs");
+            for (program, usage) in [("mkfs.ntfs", "mkfs.ntfs.txt"), ("mkfs.vfat", "mkfs.fat.txt"), ("mkfs.exfat", "mkfs.exfat.txt")] {
+                let script = format!("#!/bin/sh\ncase \"$1\" in --help|-h) cat '{}' ;; *) echo 'Usage: {program} [options] device' >&2; exit 1 ;; esac\n", fixtures.join(usage).display());
+                std::fs::write(tools.join(program), script).unwrap();
+                std::fs::set_permissions(tools.join(program), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
     });
 }
 

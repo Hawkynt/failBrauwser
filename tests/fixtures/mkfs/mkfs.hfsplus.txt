@@ -1,0 +1,30 @@
+mkfs.hfsplus: invalid option -- '-'
+usage: mkfs.hfsplus [-N [partition-size]] [hfsplus-options] special-device
+  options:
+	-N do not create file system, just print out parameters
+	-s use case-sensitive filenames (default is case-insensitive)
+  where hfsplus-options are:
+	-J [journal-size] make this HFS+ volume journaled
+	-D journal-dev use 'journal-dev' for an external journal
+	-G group-id (for root directory)
+	-U user-id (for root directory)
+	-M octal access-mask (for root directory)
+	-b allocation block size (4096 optimal)
+	-c clump size list (comma separated)
+		a=blocks (attributes file)
+		b=blocks (bitmap file)
+		c=blocks (catalog file)
+		d=blocks (user data fork)
+		e=blocks (extents file)
+		r=blocks (user resource fork)
+	-i starting catalog node id
+	-n b-tree node size list (comma separated)
+		e=size (extents b-tree)
+		c=size (catalog b-tree)
+		a=size (attributes b-tree)
+	-v volume name (in ascii or UTF-8)
+  examples:
+	mkfs.hfsplus -v Untitled /dev/rdisk0s7 
+	mkfs.hfsplus -v Untitled -n c=4096,e=1024 /dev/rdisk0s7 
+	mkfs.hfsplus -v Untitled -c b=64,c=1024 /dev/rdisk0s7 
+
