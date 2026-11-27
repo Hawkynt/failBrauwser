@@ -414,6 +414,50 @@ impl Journal {
     }
 }
 
+/// The folder the journals live in: `failbrauwser/jobs` below the per-user state folder.
+pub fn folder() -> PathBuf {
+    crate::state::dir().join("jobs")
+}
+
+/// A fresh journal's name in `dir`, the process id first: whoever finds it can tell whether
+/// the job still runs. Time and a counter keep two jobs of one process apart.
+pub fn new_path(dir: &Path) -> PathBuf {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    dir.join(format!("{}-{nanos}-{seq}.fbj", std::process::id()))
+}
+
+/// The process a journal's name says it belongs to, and the rest of the name.
+fn owner(path: &Path) -> Option<(u32, String)> {
+    let name = path.file_name()?.to_str()?.strip_suffix(".fbj")?;
+    let (pid, rest) = name.split_once('-')?;
+    Some((pid.parse().ok()?, rest.to_string()))
+}
+
+/// The journals in `dir` whose process no longer runs (as `runs` tells), oldest first: the
+/// jobs an instance that was closed, killed or crashed left in the middle.
+pub fn leftovers(dir: &Path, own: u32, runs: impl Fn(u32) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| owner(p).is_some_and(|(pid, _)| pid != own && !runs(pid)))
+        .map(|p| (fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p))
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
+/// Takes a leftover journal over before anything reads it: renamed to `own`'s process id, so
+/// two starts at once never work through one record — the later rename finds nothing there.
+pub fn claim(path: &Path, own: u32) -> io::Result<PathBuf> {
+    let (_, rest) = owner(path).ok_or_else(|| invalid("not a journal's name"))?;
+    let to = path.with_file_name(format!("{own}-{rest}.fbj"));
+    fs::rename(path, &to)?;
+    Ok(to)
+}
+
 fn mode_word(mode: Mode) -> &'static str {
     match mode {
         Mode::Copy => "copy",
@@ -635,6 +679,25 @@ mod tests {
         drop(Journal::create(&path2, &[dir.path().join("two.txt")], &dest, Mode::Move).unwrap());
         fs::remove_file(dir.path().join("two.txt")).unwrap();
         assert!(Journal::open(&path2).unwrap().check().unwrap_err().contains("gone"));
+    }
+
+    #[test]
+    fn only_the_journals_of_processes_that_are_gone_are_leftovers_and_a_claim_takes_one_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = std::process::id();
+        for name in ["100-1-0.fbj", "200-2-0.fbj", &format!("{own}-3-0.fbj"), "notes.txt", "x-4-0.fbj"] {
+            fs::write(dir.path().join(name), "").unwrap();
+        }
+        // 200 still runs; 100 does not; our own and the foreign names are never leftovers.
+        let left = leftovers(dir.path(), own, |pid| pid == 200);
+        assert_eq!(left, vec![dir.path().join("100-1-0.fbj")]);
+        let claimed = claim(&left[0], own).unwrap();
+        assert_eq!(claimed, dir.path().join(format!("{own}-1-0.fbj")));
+        assert!(claim(&left[0], 4242).is_err(), "the second start finds it taken");
+        assert!(leftovers(dir.path(), own, |pid| pid == 200).is_empty());
+        let fresh = new_path(dir.path());
+        assert_eq!(owner(&fresh).map(|(pid, _)| pid), Some(own));
+        assert_ne!(fresh, new_path(dir.path()));
     }
 
     #[test]

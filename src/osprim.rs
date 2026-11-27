@@ -417,6 +417,49 @@ pub fn same_filesystem(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether process `pid` runs and is this same program: a record left by a process that is
+/// gone — or whose number now belongs to another program — is a leftover (README: *Resuming
+/// an interrupted operation*). Linux reads the command name, Windows asks the process for
+/// its image and compares the file names.
+pub fn process_runs(pid: u32) -> bool {
+    #[cfg(unix)]
+    return unix_process_runs(pid);
+    #[cfg(windows)]
+    return win_process_runs(pid);
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+#[cfg(unix)]
+fn unix_process_runs(pid: u32) -> bool {
+    let comm = |p: String| std::fs::read_to_string(format!("/proc/{p}/comm")).ok().map(|s| s.trim().to_string());
+    match (comm(pid.to_string()), comm("self".into())) {
+        (Some(theirs), Some(ours)) => theirs == ours,
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+fn win_process_runs(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    let Ok(h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else { return false };
+    let mut code = 0u32;
+    let alive = unsafe { GetExitCodeProcess(h, &mut code) }.is_ok() && code == STILL_ACTIVE.0 as u32;
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let image = unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len) }.ok().map(|()| String::from_utf16_lossy(&buf[..len as usize]));
+    unsafe {
+        let _ = CloseHandle(h);
+    }
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    let ours = std::env::current_exe().ok().and_then(|p| name(&p));
+    alive && image.is_some_and(|i| name(Path::new(&i)) == ours && ours.is_some())
+}
+
 #[cfg(unix)]
 fn unix_same_filesystem(a: &Path, b: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;

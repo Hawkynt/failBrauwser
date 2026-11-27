@@ -26,6 +26,7 @@ pub mod vcs;
 pub mod search;
 pub mod servers;
 pub mod sshconfig;
+pub mod state;
 pub mod shortcuts;
 pub mod thumbs;
 pub mod trash;
