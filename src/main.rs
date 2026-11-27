@@ -14,7 +14,11 @@ opens the window instead of starting again.
 
 Options:
   -d, --daemon    start in the background without a window (for autostart)
-  -q, --quit      quit the running instance, including a background one
+  -q, --quit      quit the running instance, including a background one; it
+                  writes down its windows first, and its running copy jobs
+                  keep their journals
+      --resume    open the windows the copies closed by --quit wrote down,
+                  and go on with the copy jobs they left (updates use it)
   -h, --help      show this help
   -V, --version   show the version
 ";
@@ -92,11 +96,38 @@ fn main() -> gtk::glib::ExitCode {
     }
     #[cfg(unix)]
     raise_open_file_limit();
-    let code = ui::app::run();
+    let mut code = ui::app::run();
+    if std::env::args().skip(1).any(|a| a == "--quit" || a == "-q") && !wait_for_closing_copies() {
+        code = gtk::glib::ExitCode::from(3);
+    }
     // A client of a read that was still in flight when this run ended must not keep running behind
     // it: an invisible tool at no CPU, holding a pipe nobody reads (docs\TOOL-STARTS.md).
     failbrauwser::vcs::run::end_our_clients();
     code
+}
+
+/// After `--quit`: waits, bounded, for every copy that wrote down its windows to end, and says
+/// in the terminal how many closed (README: *Updating with more than one copy open*). A copy
+/// still running then is named by its process id and left running: nothing here ends a
+/// process. `false` when one stayed, which an installer takes as "replace nothing".
+fn wait_for_closing_copies() -> bool {
+    use failbrauwser::osprim::process_runs;
+    let own = std::process::id();
+    let closing: Vec<u32> = failbrauwser::state::record_owners(&failbrauwser::state::sessions_dir()).into_iter().filter(|p| *p != own && process_runs(*p)).collect();
+    let until = std::time::Instant::now() + ui::resume::CLOSE_WAIT;
+    while closing.iter().any(|p| process_runs(*p)) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let open: Vec<u32> = closing.iter().copied().filter(|p| process_runs(*p)).collect();
+    match closing.len() - open.len() {
+        0 => {}
+        1 => println!("failbrauwser: closed 1 running copy"),
+        n => println!("failbrauwser: closed {n} running copies"),
+    }
+    for pid in &open {
+        eprintln!("failbrauwser: the copy with process id {pid} did not close within {} seconds and was left running", ui::resume::CLOSE_WAIT.as_secs());
+    }
+    open.is_empty()
 }
 
 /// Lifts the soft limit on open files (often 1024) to the hard limit: GLib aborts the whole

@@ -35,6 +35,7 @@ pub mod phones;
 pub mod portal;
 pub mod properties;
 pub mod remote;
+pub mod resume;
 pub mod searchbar;
 pub mod shares;
 pub mod showfilter;

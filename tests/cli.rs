@@ -20,6 +20,7 @@ fn version_and_help_need_no_display() {
     let h = run("--help");
     assert!(h.status.success());
     assert!(String::from_utf8_lossy(&h.stdout).contains("--daemon"));
+    assert!(String::from_utf8_lossy(&h.stdout).contains("--resume"), "the start an update makes is listed");
 }
 
 #[test]
