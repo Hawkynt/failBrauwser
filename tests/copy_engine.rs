@@ -368,3 +368,185 @@ fn rename_replacing_overwrites_files_and_folders() {
     assert!(rename_replacing(&d.join("missing"), &d.join("C")).is_err());
     assert!(d.join("C").is_dir());
 }
+
+// ── Resuming an interrupted job (README: Resuming an interrupted operation) ──
+
+use failbrauwser::ops::copy::transfer_journaled;
+use failbrauwser::ops::journal::{Journal, Stamp};
+
+/// A context that fails the test on any question: a resume asks nothing it was answered before.
+fn no_questions() -> std::sync::Arc<JobCtx> {
+    JobCtx::with_answers(|q| panic!("a resumed job asked again: {q:?}"))
+}
+
+/// Copies `src` to `dst` the way the engine does it (contents and modification time).
+fn copied_by_hand(src: &Path, dst: &Path) {
+    fs::copy(src, dst).unwrap();
+    let m = fs::metadata(src).unwrap();
+    let t = |s: i64, n: i64| libc::timespec { tv_sec: s, tv_nsec: n };
+    let c = std::ffi::CString::new(dst.to_str().unwrap()).unwrap();
+    unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), [t(m.atime(), m.atime_nsec()), t(m.mtime(), m.mtime_nsec())].as_ptr(), 0) };
+}
+
+#[test]
+fn a_journaled_copy_writes_every_file_down_and_leaves_no_part_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    make_tree(&src);
+    let dest = dir.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    let path = dir.path().join("job.fbj");
+    let j = Journal::create(&path, std::slice::from_ref(&src), &dest, Mode::Copy).unwrap();
+    transfer_journaled(&JobCtx::new(), std::slice::from_ref(&src), &dest, Mode::Copy, &opts(), Some(&j)).unwrap();
+    drop(j);
+    let j = Journal::open(&path).unwrap();
+    assert_eq!(j.done_count(), 3, "a.txt, sub/b.bin and sub/deep/c");
+    assert_eq!(j.done_from(&src.join("sub/b.bin")), Some(dest.join("src/sub/b.bin")));
+    assert_eq!(j.top_destination(&src), Some(dest.join("src")));
+    assert_eq!(j.check(), Ok(()));
+    let parts: Vec<_> = walk(&dest).into_iter().filter(|p| p.to_string_lossy().ends_with(".fbpart")).collect();
+    assert!(parts.is_empty(), "every part was renamed into place: {parts:?}");
+}
+
+fn walk(p: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(p).unwrap().flatten() {
+        out.push(e.path());
+        if e.file_type().unwrap().is_dir() {
+            out.extend(walk(&e.path()));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_resumed_copy_skips_finished_files_and_writes_the_cut_one_again_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    make_tree(&src);
+    let dest = dir.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    let path = dir.path().join("job.fbj");
+    // The first run: the folders are made, a.txt is finished, b.bin was cut off halfway.
+    let j = Journal::create(&path, std::slice::from_ref(&src), &dest, Mode::Copy).unwrap();
+    j.append_top(&src, &dest.join("src"));
+    fs::create_dir_all(dest.join("src/sub/deep")).unwrap();
+    copied_by_hand(&src.join("a.txt"), &dest.join("src/a.txt"));
+    j.append_finished(&src.join("a.txt"), &dest.join("src/a.txt"), Stamp::read(&src.join("a.txt")));
+    fs::write(dest.join("src/sub/.b.bin.fbpart"), vec![3u8; 1 << 20]).unwrap();
+    drop(j);
+    let finished_ino = fs::metadata(dest.join("src/a.txt")).unwrap().ino();
+
+    let j = Journal::open(&path).unwrap();
+    assert_eq!(j.check(), Ok(()));
+    let ctx = no_questions();
+    let tops = transfer_journaled(&ctx, std::slice::from_ref(&src), &dest, Mode::Copy, &opts(), Some(&j)).unwrap();
+    assert_eq!(tops, vec![(src.clone(), dest.join("src"))]);
+    assert_eq!(fs::metadata(dest.join("src/a.txt")).unwrap().ino(), finished_ino, "the finished file is not written twice");
+    assert_eq!(fs::read(dest.join("src/sub/b.bin")).unwrap(), vec![3u8; 3 << 20], "the cut file is written again from its start");
+    assert!(!dest.join("src/sub/.b.bin.fbpart").exists(), "the half file of the break is gone");
+    assert!(dest.join("src/sub/deep/c").exists());
+    let snap = ctx.snapshot();
+    assert_eq!(snap.bytes_done, snap.bytes_total, "the finished file's bytes count as done");
+    assert!(ctx.errors().is_empty(), "{:?}", ctx.errors());
+}
+
+#[test]
+fn a_resumed_copy_into_its_own_folder_fills_the_copy_it_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("photos");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("1.jpg"), "one").unwrap();
+    fs::write(src.join("2.jpg"), "two").unwrap();
+    let path = dir.path().join("job.fbj");
+    let j = Journal::create(&path, std::slice::from_ref(&src), dir.path(), Mode::Copy).unwrap();
+    let copy = dir.path().join("photos (copy)");
+    j.append_top(&src, &copy);
+    fs::create_dir(&copy).unwrap();
+    copied_by_hand(&src.join("1.jpg"), &copy.join("1.jpg"));
+    j.append_finished(&src.join("1.jpg"), &copy.join("1.jpg"), Stamp::read(&src.join("1.jpg")));
+    drop(j);
+
+    let j = Journal::open(&path).unwrap();
+    transfer_journaled(&no_questions(), std::slice::from_ref(&src), dir.path(), Mode::Copy, &opts(), Some(&j)).unwrap();
+    assert_eq!(fs::read_to_string(copy.join("2.jpg")).unwrap(), "two");
+    assert!(!dir.path().join("photos (copy 2)").exists(), "no second copy beside the one it was filling");
+}
+
+#[test]
+fn a_resumed_job_answers_a_conflict_the_way_it_was_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("x.txt"), "new").unwrap();
+    fs::write(src.join("y.txt"), "new y").unwrap();
+    let dest = dir.path().join("dest");
+    fs::create_dir_all(dest.join("src")).unwrap();
+    fs::write(dest.join("src/x.txt"), "old").unwrap();
+    fs::write(dest.join("src/y.txt"), "old y").unwrap();
+    let path = dir.path().join("job.fbj");
+    let j = Journal::create(&path, std::slice::from_ref(&src), &dest, Mode::Copy).unwrap();
+    j.append_decide(&src.join("x.txt"), &dest.join("src/x.txt"), Answer::Replace);
+    j.append_decide(&src.join("y.txt"), &dest.join("src/y.txt"), Answer::KeepBoth);
+    drop(j);
+
+    let j = Journal::open(&path).unwrap();
+    transfer_journaled(&no_questions(), std::slice::from_ref(&src), &dest, Mode::Copy, &opts(), Some(&j)).unwrap();
+    assert_eq!(fs::read_to_string(dest.join("src/x.txt")).unwrap(), "new");
+    assert_eq!(fs::read_to_string(dest.join("src/y.txt")).unwrap(), "old y");
+    assert_eq!(fs::read_to_string(dest.join("src/y (2).txt")).unwrap(), "new y");
+}
+
+#[test]
+fn a_fresh_job_writes_its_answers_down_for_a_later_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("x.txt"), "new").unwrap();
+    let dest = dir.path().join("dest");
+    fs::create_dir_all(dest.join("src")).unwrap();
+    fs::write(dest.join("src/x.txt"), "old").unwrap();
+    let path = dir.path().join("job.fbj");
+    let j = Journal::create(&path, std::slice::from_ref(&src), &dest, Mode::Copy).unwrap();
+    transfer_journaled(&answer(Answer::Skip), std::slice::from_ref(&src), &dest, Mode::Copy, &opts(), Some(&j)).unwrap();
+    drop(j);
+    assert_eq!(Journal::open(&path).unwrap().decided(&dest.join("src/x.txt")), Some(Answer::Skip));
+}
+
+#[test]
+fn a_resumed_move_that_went_over_before_the_break_is_not_asked_about_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.txt"), dir.path().join("b.txt"));
+    fs::write(&a, "a").unwrap();
+    fs::write(&b, "b").unwrap();
+    let dest = dir.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    let path = dir.path().join("job.fbj");
+    let j = Journal::create(&path, &[a.clone(), b.clone()], &dest, Mode::Move).unwrap();
+    let stamp = Stamp::read(&a);
+    fs::rename(&a, dest.join("a.txt")).unwrap();
+    j.append_finished(&a, &dest.join("a.txt"), stamp);
+    drop(j);
+
+    let j = Journal::open(&path).unwrap();
+    assert_eq!(j.check(), Ok(()));
+    let ctx = no_questions();
+    let tops = transfer_journaled(&ctx, &[a.clone(), b.clone()], &dest, Mode::Move, &opts(), Some(&j)).unwrap();
+    // Both are the job's, so Undo takes both back to where they came from.
+    assert_eq!(tops, vec![(a.clone(), dest.join("a.txt")), (b.clone(), dest.join("b.txt"))]);
+    assert!(!b.exists() && dest.join("b.txt").exists());
+    assert!(ctx.errors().is_empty(), "{:?}", ctx.errors());
+}
+
+#[test]
+fn a_part_name_taken_by_a_stranger_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("f.txt");
+    fs::write(&src, "data").unwrap();
+    let dest = dir.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join(".f.txt.fbpart"), "someone else's").unwrap();
+    transfer(&JobCtx::new(), std::slice::from_ref(&src), &dest, Mode::Copy, &opts()).unwrap();
+    assert_eq!(fs::read_to_string(dest.join("f.txt")).unwrap(), "data");
+    assert_eq!(fs::read_to_string(dest.join(".f.txt.fbpart")).unwrap(), "someone else's", "only a resumed job removes a part it finds");
+}
