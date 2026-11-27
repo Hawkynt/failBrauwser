@@ -226,6 +226,9 @@ mod tests {
         if cfg!(windows) {
             child.args(["/c", "exit"]);
         }
+        // The rule every start of another program answers to: no console window of its own.
+        #[cfg(windows)]
+        crate::win::console::no_window(&mut child);
         let mut child = child.spawn().unwrap();
         let pid = child.id();
         child.wait().unwrap();
