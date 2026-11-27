@@ -155,22 +155,25 @@ crates the build needs (`install.sh` counts them with `cargo tree` and says
 build that goes on from an earlier one is not counted; its bar pulses.
 
 **A running failBrauwser is replaced by the new one and comes back where it stood.** When an
-update finishes — through *Help → Check for Updates*, through `install.sh`, or through
-`install.ps1` — every running instance is closed first: on Linux by the instance's own quit
-protocol, on Windows by closing each of its windows and then ending the background instance a
-keep-running setting holds (a quit relayed through the app id does not arrive on Windows, where
-no session bus carries it). The new start is asked to **resume**: every window comes back with
+update finishes — through *Help → Check for Updates* or through `install.sh` — the running
+instance is closed first: on Linux by the instance's own quit protocol (`--quit`, below), before
+`install.sh` replaces any file; on Windows, where no session bus carries a quit relayed through
+the app id, the copy that runs *Check for Updates* closes itself once the swap has put the new
+files in place. The new start is asked to **resume** (`--resume`): every window comes back with
 the tabs and locations it had, and every copy job that was still running **continues where its
 journal left off**. The journal is written *while the job runs*, one entry per file it has
 finished plus the conflict decisions the job already made, so finished files are never copied a
 second time and the one file that was mid-write when the instance closed is copied again whole —
 a half-written file is never trusted. A crash loses no more than that one file, exactly like a
-close does. Resume is asked for by the start (`--resume`), never assumed: a plain start opens
-what it always opened — home, or the folders its command line names — and the session and the
-journals wait for the start that asks. A session file or a journal that cannot be read is
-ignored rather than guessed at: no window invented from broken words, no job invented from a
-broken plan. Undo covers the steps the running job itself took: across a resume, the steps from
-before the close are reported, not silently undone from the other side of a restart.
+close does. Resume is asked for by the start, never assumed: a plain start opens what it always
+opened — home, or the folders its command line names — clears the window records nobody resumed,
+and asks about the jobs an earlier run left in the middle (*Continue*, *Later* or *Discard*)
+instead of going on with them unasked. A session file or a journal that cannot be read is
+reported and dropped rather than guessed at: no window invented from broken words, no job
+invented from a broken plan. Undo of a resumed job takes back the whole job, the files from
+before the close included, since its journal says where each of them came from. Not covered yet:
+on Windows, copies other than the one running the update are not asked to close, and
+`install.ps1` asks none.
 
 What a build makes is kept for the next one, in `~/.cache/failbrauwser`, which may be deleted
 at any time. The **archive helper** is kept with a hash of its sources (the helper's, the
@@ -184,26 +187,26 @@ seconds, and one that changed nothing a second. A git checkout builds into its o
 as before. A copy installed for everyone (`--system`) is updated from a terminal. `scripts/package.sh` and
 `winpack\package.ps1` make the release packages.
 
-**Updating with more than one copy open:** an update closes them all, and it asks rather than
-reaches in. Each running copy keeps a record of what it was showing — every window with its folder,
-its tabs, which tab stood in front and which entry was selected — in `failbrauwser\sessions\<process
-id>` below the folder this program keeps its per-user state in (`~/.local/share/failbrauwser` on
-Linux, `%LOCALAPPDATA%\failbrauwser` on Windows, and it survives an update because the update only
-touches the install folder). Asked to close, a copy writes that record once more, cleans up what it
-staged for itself, and closes by itself, which is why a window that was waiting for an answer closes
-as if cancelled and a job that was running is left in the state *Resuming an interrupted operation*
-describes. The ask is an ask: a copy that does not close in the time given is named by its process id
-and the update stops there with nothing replaced, because nothing here ends a process it did not
-start, and a copy held open by a modal dialog or a job says so in its own window instead of being
-killed. Only when the last record is gone does the swap run — a script that belongs to no window, on
-Windows as on Linux, since it outlives the program whose files it replaces — and the new version is
-started with those records handed to it, so every window comes back where it was. A remembered folder
-that no longer exists (an unplugged stick, a removed folder) opens at the nearest folder that does and
-says what it could not open. A record whose process no longer runs and whose windows nobody restored
-is a leftover, and the next start clears it; a record that lies about itself restores nothing and is
-reported, never obeyed. The single-file launcher obeys the same rule where it only refused: it asks
-the copies it finds running, waits for them, and installs only once nothing holds the folder; a copy
-that stays open leaves the refusal standing and names the process holding it.
+**Updating with more than one copy open:** an update closes them, and it asks rather than reaches
+in. Asked to close, a copy writes down what it was showing — every window with its folder, its tabs,
+which tab stood in front and which entry was selected — in `failbrauwser\sessions\<process id>` below
+the folder this program keeps its per-user state in (`~/.local/share/failbrauwser` on Linux,
+`%LOCALAPPDATA%\failbrauwser` on Windows, and it survives an update because the update only touches
+the install folder), and closes by itself, which is why a window that was waiting for an answer
+closes as if cancelled and a job that was running is left in the state *Resuming an interrupted
+operation* describes; what it staged for itself is cleared by the next start on Linux. The ask is an ask:
+on Linux a copy that does not close within 10 seconds is named by its process id and `install.sh`
+stops there with nothing replaced, because nothing here ends a process it did not start. The swap
+runs in a script that belongs to no window, on Windows as on Linux, since it outlives the program
+whose files it replaces, and the new version is started with `--resume`: it waits the same bounded
+time for a copy that is still closing, takes its record (renamed to its own process id first, so two
+starts never restore one record twice) and opens every window where it was. A remembered folder that
+no longer exists (an unplugged stick, a removed folder) opens at the nearest folder above it that
+does and says what it could not open. A record whose process no longer runs and whose windows nobody
+restored is a leftover, and the next plain start clears it; a record that lies about itself — larger
+than any record this program writes, a line it never writes, a front tab that is not there —
+restores nothing and is reported, never obeyed. The single-file launcher still only refuses to
+install while a copy runs from its folder.
 
 ### Requirements
 
@@ -723,12 +726,14 @@ never written twice. The bytes already paid for are not paid again: a file the r
 is skipped, and the one that was cut off is written again from its start. failBrauwser looks for
 such a record when it starts. A record whose process no longer runs is checked against the disk
 first — the source still there with the size and the times it wrote down, still the same file, and
-the destination still the folder it was going into — and when it matches, the job goes on exactly
-where it stopped: the same progress window, the same speed chart and the same numbers, pausable and
-cancellable as before. *Undo* then takes away every file that job put in the destination, the ones
-copied before the break included; a resumed move says plainly which files it cannot take back
-because their sources had already moved over, instead of pretending to undo what it cannot. When the
-disk no longer says what the record was told — a source edited, renamed or gone, a destination
+the destination still the folder it was going into — and when it matches, the job goes on where it
+stopped: in the progress window like any job, its bar counting the finished files as done (its speed
+chart starts over), pausable and cancellable as before; a start that asked to resume goes on by
+itself, a plain start asks first. Conflicts answered before the break are not asked again, and an
+item that got a free name goes on into that same name. *Undo* then takes away every file that job
+put in the destination, the ones copied before the break included; for a resumed move it takes the
+files that moved over before the break back too, since the record names where each came from. When
+the disk no longer says what the record was told — a source edited, renamed or gone, a destination
 folder deleted or now somewhere else, the same name standing for a different file — nothing is
 touched and the reason is said, because continuing from a guess could destroy what someone else
 changed in the meantime. A job cancelled on purpose is not resumed: cancelling was the decision, and
@@ -738,7 +743,8 @@ record to its own process id before reading it. That record is read under the sa
 file this program did not write: one that lies about itself resumes nothing, is reported, and is
 dropped. A delete, a move to the trash, an extract and a compress are outside this — they either
 happened or they did not, and a half-done delete is refused rather than half-undone; what resumes is
-a copy or a move of files.
+a copy or a move of files between local folders (copies into and out of archives and to the app's
+own remote servers keep no record).
 
 **Custom actions:** actions you made in Thunar (*Edit → Configure custom actions*, stored in
 `~/.config/Thunar/uca.xml`) appear in the right-click menu, filtered by file patterns and
@@ -1306,7 +1312,9 @@ daemon and the write pacing.
 `failbrauwser --quit` asks every running copy to close — the background one included — each writing
 down the windows it had open first, the ask *Updating with more than one copy open* describes. It
 waits the same bounded time for them and says in the terminal how many closed, which is what
-`install.sh` leans on before it replaces the files; `failbrauwser --help` lists the options.
+`install.sh` leans on before it replaces the files (it ends with 3 when a copy stayed open).
+`failbrauwser --resume` is the start that follows: it brings back the windows those records name
+and goes on with the copy jobs the closed copies left; `failbrauwser --help` lists the options.
 
 ## How it is fast
 
