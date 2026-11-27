@@ -189,6 +189,7 @@ fn carry_name(arguments: Vec<String>, fs: FileSystem, chosen: &[(FormatOption, V
 /// The command of a format with the encryption mark asked for. One flag names it, because the mark is no
 /// switch of the format tool; a page that did not ask for it contributes nothing at all, so nothing is ever
 /// marked without being asked.
+#[cfg(any(windows, test))]
 fn carry_mark(arguments: Vec<String>, chosen: &[(FormatOption, Value)]) -> Result<Vec<String>, String> {
     let mut carried = arguments;
     if chosen.iter().any(|(option, value)| *option == FormatOption::Encryption && *value == Value::On) { carried.push(ENCRYPT.into()); }

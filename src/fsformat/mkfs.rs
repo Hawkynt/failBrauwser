@@ -162,16 +162,16 @@ fn executable(_meta: &std::fs::Metadata) -> bool { true }
 #[cfg(all(test, unix))]
 mod path_tests {
     use super::*;
-    use crate::fsformat::Value;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn a_program_stands_on_the_path_only_where_an_executable_file_of_its_name_stands() {
         let here = tempfile::tempdir().expect("a folder of its own");
         let file = here.path().join("mkfs.fat");
         std::fs::write(&file, "#!/bin/sh\n").expect("a file of the program's name");
-        std::os::unix::fs::PermissionsExt::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644)).expect("the mark of data, not of a program");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("the mark of data, not of a program");
         assert!(!holds(&[here.path().to_path_buf()], "mkfs.fat"), "a file nobody may run is no program");
-        std::os::unix::fs::PermissionsExt::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("the mark of a program");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("the mark of a program");
         assert!(holds(&[here.path().to_path_buf()], "mkfs.fat"));
         assert!(!holds(&[here.path().to_path_buf()], "mkfs.ntfs"), "a name no folder holds is answered as absent");
     }

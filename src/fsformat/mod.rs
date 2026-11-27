@@ -447,13 +447,19 @@ pub fn offer(volume: &Volume) -> Vec<String> {
 /// *Formatting a volume*).
 pub fn tool_file_systems() -> Vec<FileSystem> {
     static ONCE: std::sync::OnceLock<Vec<FileSystem>> = std::sync::OnceLock::new();
-    ONCE.get_or_init(|| if cfg!(windows) { named_by_tool(&tool_usage_text()) } else { mkfs::file_systems() }).clone()
+    // Compile-time: the usage text is asked of format.com, which only the Windows build has a reader for.
+    #[cfg(windows)]
+    let offered = || named_by_tool(&tool_usage_text());
+    #[cfg(not(windows))]
+    let offered = mkfs::file_systems;
+    ONCE.get_or_init(offered).clone()
 }
 
 /// Which of the table's file systems the tool names in the part of its usage text that explains `/FS:`.
 /// The words are compared as whole words, because `FAT32` named on its own is not a build that formats
 /// to FAT, and in any case, because the sentences around them are in the user's language while the
 /// file-system names are not.
+#[cfg(any(windows, test))]
 fn named_by_tool(text: &str) -> Vec<FileSystem> {
     let block = fs_block(text).to_lowercase();
     let tokens = block.split(|c: char| !c.is_ascii_alphanumeric()).filter(|token| !token.is_empty()).collect::<Vec<_>>();
@@ -463,6 +469,7 @@ fn named_by_tool(text: &str) -> Vec<FileSystem> {
 /// The tool's own explanation of `/FS:`: the paragraph whose first non-blank characters are `/FS:`, with
 /// the continuation lines under it. The synopsis line carries `/FS:` too, inside brackets and naming no
 /// file system, so a search for the words has to start at the paragraph that explains the option.
+#[cfg(any(windows, test))]
 fn fs_block(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let Some(at) = lines.iter().position(|line| line.trim_start().starts_with("/FS:")) else { return String::new() };
