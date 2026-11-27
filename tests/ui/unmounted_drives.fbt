@@ -6,7 +6,7 @@ side-drive-click Photos : Not mounted — click to mount
 wait-location $T/photos
 wait-row holiday.jpg
 wait-side-drive Photos : $T/photos
-expect-side-drive-marked Photos : $T/photos
+wait-side-drive-marked Photos : $T/photos
 side-drive-menu Photos : $T/photos : Unmount
 wait-side-drive Photos : Not mounted — click to mount
 expect-tabs Drives

@@ -1180,6 +1180,12 @@ fn run_step(r: &mut Runner, step: &str) -> Result<(), String> {
             }
             wait(r, |r| Ok(idle(r)));
         }
+        "wait-last-crumb" => {
+            // wait-last-crumb <label>: the path bar's last button is that one and stands in view — waited for,
+            // because the bar scrolls to its end only once the window has its new size and the buttons theirs.
+            let want = arg.to_string();
+            wait(r, move |r| Ok(r.window.pathbar.labels().last() == Some(&want) && r.window.pathbar.last_visible()));
+        }
         "expect-last-crumb" => {
             let got = w.pathbar.labels();
             if got.last().map(String::as_str) != Some(arg) {
@@ -1669,6 +1675,13 @@ fn run_step(r: &mut Runner, step: &str) -> Result<(), String> {
             // side-drive-menu <name> : <place> : <item>
             let (drive, item) = arg.rsplit_once(" : ").ok_or("usage: side-drive-menu <name> : <place> : <item>")?;
             super::sidebar::for_window(&w).ok_or("no sidebar")?.drive_menu_item(drive, item)?;
+        }
+        "wait-side-drive-marked" => {
+            // wait-side-drive-marked <name> : <place>: the side panel marks that row and no other — waited for,
+            // because the panel rebuilds its rows after the location changed and marks them only then. With no
+            // argument it waits until no row is marked.
+            let want = arg.to_string();
+            wait(r, move |r| Ok(super::sidebar::for_window(&r.window).ok_or("no sidebar")?.drives_marked().join(" | ") == want));
         }
         "expect-side-drive-marked" => {
             let got = super::sidebar::for_window(&w).ok_or("no sidebar")?.drives_marked().join(" | ");
