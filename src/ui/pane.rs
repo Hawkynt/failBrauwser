@@ -77,6 +77,8 @@ pub struct Pane {
     applying_sort: Cell<bool>,
     /// Rows are streaming in unsorted (a search); sorted again before anything else loads.
     unsorted: Cell<bool>,
+    /// Counts the fills of the list: a fill that comes in slices stops once a newer one began.
+    fills: Cell<u64>,
     /// Rows the icon view had when it last took the model during a streamed listing.
     icons_rows: Cell<usize>,
     /// While > 0 the model is being changed in bulk: events are held back.
@@ -218,6 +220,7 @@ impl Pane {
             weak: RefCell::new(Weak::new()),
             applying_sort: Cell::new(false),
             unsorted: Cell::new(false),
+            fills: Cell::new(0),
             icons_rows: Cell::new(0),
             quiet: Cell::new(0),
             selection_dirty: Cell::new(false),
@@ -355,13 +358,17 @@ impl Pane {
         r
     }
 
-    /// Gives both views the model again (after bulk changes or a streamed listing).
+    /// Gives the view shown the model again (after bulk changes or a streamed listing), and lets the other
+    /// one go of it: a view that holds the model follows every row that changes, and the icon view walks
+    /// all its items for each one — 36 000 folders of /tmp marked for their size held the window for 20 s
+    /// with the hidden icon view attached. The view switch hands the model over.
     fn attach_views(&self) {
-        if self.tree.model().is_none() {
-            self.tree.set_model(Some(&self.store));
-        }
-        if self.icons.model().is_none() {
-            self.icons.set_model(Some(&self.store));
+        if self.view_is_icons() {
+            if self.tree.model().is_some() { self.tree.set_model(None::<&gtk::ListStore>); }
+            if self.icons.model().is_none() { self.icons.set_model(Some(&self.store)); }
+        } else {
+            if self.icons.model().is_some() { self.icons.set_model(None::<&gtk::ListStore>); }
+            if self.tree.model().is_none() { self.tree.set_model(Some(&self.store)); }
         }
     }
 
@@ -639,7 +646,12 @@ impl Pane {
             match res {
                 Ok(Ok(items)) => {
                     me.st.borrow_mut().all = items;
-                    me.rebuild_rows(&select, fresh);
+                    // A big folder comes in slices. A newer reading ends this one; a fill that replaced this
+                    // one (the hidden files shown meanwhile) brings the rows, and the reading still ends here.
+                    me.fill_rows(select, fresh).await;
+                    if me.st.borrow().generation != generation {
+                        return;
+                    }
                     me.watch(&loc);
                 }
                 Ok(Err(err)) => {
@@ -684,16 +696,121 @@ impl Pane {
         self.store.clear();
     }
 
-    /// Replaces all rows with the visible part of `all`.
-    fn rebuild_rows(&self, select: &[OsString], fresh: bool) {
-        self.quietly(|| self.rebuild_rows_inner(select, fresh));
-    }
-
-    fn rebuild_rows_inner(&self, select: &[OsString], fresh: bool) {
-        // New rows have no thumbnails yet: ask again for what comes into view.
-        super::thumbnails::reset(&self.me());
+    /// The rows of `all` the filters let through, in the order they were read.
+    fn visible_items(&self) -> Vec<Item> {
         let show_hidden = self.settings.borrow().show_hidden;
         let show_only = self.settings.borrow().show_only;
+        let st = self.st.borrow();
+        let filter = self.filter.borrow();
+        let types = self.type_filter.borrow();
+        st.all.iter().filter(|i| (show_hidden || !i.is_hidden()) && show_only.allows(i.is_dir_like()) && filter.matches(&i.display_name()) && of_type(&types, i)).cloned().collect()
+    }
+
+    /// Replaces all rows with the visible part of `all`, and answers whether it got to the end: a fill a
+    /// newer one replaced stops where it stands. A folder of a few thousand rows is put in at once; a bigger
+    /// one has its name order worked out off the UI thread and comes in slices of a few milliseconds each,
+    /// straight into their places, so the first rows show at once and the window draws and takes clicks
+    /// while the rest arrive (/tmp with its 38 000 entries held the window for over a second in one go).
+    async fn fill_rows(&self, select: Vec<OsString>, fresh: bool) -> bool {
+        const SLICE: Duration = Duration::from_millis(10);
+        let visible = match self.fill_at_once(&select, fresh) {
+            Ok(()) => return true,
+            Err(visible) => visible,
+        };
+        let fill = self.fills.get();
+        let scroll = if fresh { None } else { self.tree.vadjustment().map(|a| a.value()) };
+        let (folders_first, descending) = {
+            let s = self.settings.borrow();
+            (s.folders_first, s.sort_descending)
+        };
+        let Ok((visible, rank, order)) = gio::spawn_blocking(move || {
+            let rows: Vec<(String, bool)> = visible.iter().map(|i| (i.display_name(), i.is_dir_like())).collect();
+            let (rank, order) = model::name_order(&rows, folders_first, descending);
+            (visible, model::spread(rank), order)
+        })
+        .await
+        else {
+            return false;
+        };
+        if self.fills.get() != fill {
+            return false;
+        }
+        self.quietly(|| {
+            super::thumbnails::reset(&self.me());
+            self.clear_rows();
+            self.thumbs.borrow_mut().clear();
+            // Sorted while still empty, so every row is sorted in as it comes rather than all of them at the end.
+            self.apply_sort();
+            self.attach_views();
+            if let Some(adj) = self.tree.vadjustment().filter(|_| scroll.is_none() && select.is_empty()) {
+                adj.set_value(0.0);
+            }
+        });
+        let mut slots: Vec<Option<Item>> = visible.into_iter().map(Some).collect();
+        let now = glib::real_time() / 1_000_000;
+        let mut next = order.into_iter();
+        // The icon view lays out every item it holds whenever rows come in — 40 000 of them took 10 s when it
+        // followed the slices — so it takes the model once, at the end.
+        if self.view_is_icons() {
+            self.icons.set_model(None::<&gtk::ListStore>);
+        }
+        loop {
+            let began = std::time::Instant::now();
+            let mut done = true;
+            self.quietly(|| {
+                let mut st = self.st.borrow_mut();
+                for at in next.by_ref() {
+                    let at = at as usize;
+                    let Some(item) = slots[at].take() else { continue };
+                    let key = st.next_key;
+                    st.next_key += 1;
+                    let iter = model::insert_row(&self.store, key, &item, rank[at], now);
+                    st.by_name.insert(item.os_name(), key);
+                    st.rows.insert(key, (item, iter));
+                    if began.elapsed() >= SLICE {
+                        done = false;
+                        break;
+                    }
+                }
+            });
+            if done {
+                break;
+            }
+            glib::timeout_future_with_priority(glib::Priority::DEFAULT_IDLE, Duration::ZERO).await;
+            if self.fills.get() != fill {
+                return false;
+            }
+        }
+        self.quietly(|| {
+            self.attach_views();
+            if !select.is_empty() {
+                self.select_names(&select);
+            }
+            self.mark_cut();
+            self.resolve_pending_selection();
+            if let (Some(v), Some(adj)) = (scroll, self.tree.vadjustment()) {
+                adj.set_value(v);
+            }
+        });
+        true
+    }
+
+    /// The fill of a folder small enough to be put in at once, done here and now; a bigger one is handed
+    /// back for [`Self::fill_rows`] to bring in slices. Either way every fill still running stops.
+    fn fill_at_once(&self, select: &[OsString], fresh: bool) -> Result<(), Vec<Item>> {
+        const AT_ONCE: usize = 2000;
+        self.fills.set(self.fills.get() + 1);
+        let visible = self.visible_items();
+        if visible.len() > AT_ONCE {
+            return Err(visible);
+        }
+        self.quietly(|| self.rebuild_rows_inner(visible, select, fresh));
+        Ok(())
+    }
+
+    fn rebuild_rows_inner(&self, visible: Vec<Item>, select: &[OsString], fresh: bool) {
+        // New rows have no thumbnails yet: ask again for what comes into view.
+        super::thumbnails::reset(&self.me());
         let scroll = if fresh { None } else { self.tree.vadjustment().map(|a| a.value()) };
         // Detached views do not react to every single insert.
         self.tree.set_model(None::<&gtk::ListStore>);
@@ -707,11 +824,8 @@ impl Pane {
         let now = glib::real_time() / 1_000_000;
         {
             let mut st = self.st.borrow_mut();
-            let filter = self.filter.borrow();
-            let types = self.type_filter.borrow();
-            let visible: Vec<Item> = st.all.iter().filter(|i| (show_hidden || !i.is_hidden()) && show_only.allows(i.is_dir_like()) && filter.matches(&i.display_name()) && of_type(&types, i)).cloned().collect();
             let names: Vec<String> = visible.iter().map(Item::display_name).collect();
-            let ranks = model::ranks(names.iter().map(String::as_str));
+            let ranks = model::spread(model::ranks(names.iter().map(String::as_str)));
             for (item, rank) in visible.into_iter().zip(ranks) {
                 let key = st.next_key;
                 st.next_key += 1;
@@ -723,8 +837,7 @@ impl Pane {
         }
         self.thumbs.borrow_mut().clear();
         self.apply_sort();
-        self.tree.set_model(Some(&self.store));
-        self.icons.set_model(Some(&self.store));
+        self.attach_views();
         // An empty list must not cancel a selection waiting for these rows.
         if !select.is_empty() {
             self.select_names(select);
@@ -743,8 +856,16 @@ impl Pane {
     /// Re-applies the hidden-files filter without reading again.
     pub fn refilter(&self) {
         let keep: Vec<OsString> = self.selected_items().iter().map(Item::os_name).collect();
-        self.rebuild_rows(&keep, false);
-        self.emit(PaneEvent::Contents);
+        if self.fill_at_once(&keep, false).is_ok() {
+            self.emit(PaneEvent::Contents);
+            return;
+        }
+        let me = self.me();
+        glib::spawn_future_local(async move {
+            if me.fill_rows(keep, false).await {
+                me.emit(PaneEvent::Contents);
+            }
+        });
     }
 
     // ── Live updates ─────────────────────────────────────────────────
@@ -900,6 +1021,7 @@ impl Pane {
         let show_only = self.settings.borrow().show_only;
         let now = glib::real_time() / 1_000_000;
         let mut changed_any = false;
+        let mut rerank = false;
         {
             let mut st = self.st.borrow_mut();
             let new_names: HashSet<OsString> = items.iter().map(Item::os_name).collect();
@@ -912,7 +1034,7 @@ impl Pane {
                     }
                 }
             }
-            let mut added = false;
+            let mut new: Vec<Item> = Vec::new();
             let filter = self.filter.borrow().clone();
             let types = self.type_filter.borrow().clone();
             for item in items.iter().filter(|i| (show_hidden || !i.is_hidden()) && show_only.allows(i.is_dir_like()) && filter.matches(&i.display_name()) && of_type(&types, i)) {
@@ -927,31 +1049,53 @@ impl Pane {
                             changed_any = true;
                         }
                     }
-                    None => {
-                        let key = st.next_key;
-                        st.next_key += 1;
-                        let iter = self.store.append();
-                        model::fill_row(&self.store, &iter, key, item, 0, now);
-                        st.by_name.insert(name, key);
-                        st.rows.insert(key, (item.clone(), iter));
-                        added = true;
-                        changed_any = true;
-                    }
+                    None => new.push(item.clone()),
                 }
             }
-            if added {
-                // New names need their place in the natural order.
-                let rows: Vec<(String, gtk::TreeIter)> =
-                    st.rows.values().map(|(i, it)| (i.display_name(), it.clone())).collect();
-                let ranks = model::ranks(rows.iter().map(|(n, _)| n.as_str()));
-                for ((_, iter), rank) in rows.iter().zip(ranks) {
-                    self.store.set_value(iter, model::COL_RANK, &rank.to_value());
+            if !new.is_empty() {
+                changed_any = true;
+                // A new name takes a rank between the two names it comes between, so the rows already
+                // there keep theirs: in a folder that is written to all the time (/tmp), re-ranking every
+                // row for each new one held the window for a third of a second each time.
+                let mut placed: Vec<(u32, String)> = st.rows.values().map(|(i, it)| (self.store.value(it, model::COL_RANK as i32).get().unwrap_or_default(), i.display_name())).collect();
+                placed.sort_by_key(|(rank, _)| *rank);
+                let mut ranks = Vec::with_capacity(new.len());
+                for item in &new {
+                    let name = item.display_name();
+                    let at = placed.partition_point(|(_, n)| failbrauwser::fs::format::natural_cmp(n, &name) == std::cmp::Ordering::Less);
+                    let Some(rank) = model::rank_between(at.checked_sub(1).map(|b| placed[b].0), placed.get(at).map(|a| a.0)) else {
+                        rerank = true;
+                        break;
+                    };
+                    placed.insert(at, (rank, name));
+                    ranks.push(rank);
+                }
+                ranks.resize(new.len(), 0);
+                for (item, rank) in new.iter().zip(ranks) {
+                    let key = st.next_key;
+                    st.next_key += 1;
+                    // Straight into its place: an appended row is moved there afterwards, and a sorted
+                    // store tells the views the new order of every row it holds for that one move.
+                    let iter = model::insert_row(&self.store, key, item, rank, now);
+                    st.by_name.insert(item.os_name(), key);
+                    st.rows.insert(key, (item.clone(), iter));
                 }
             }
             st.all = items;
             if st.error.take().is_some() {
                 changed_any = true;
             }
+        }
+        // No room left between two neighbours: every row is ranked anew, once, with the views let go of.
+        if rerank {
+            self.in_bulk(|| {
+                let st = self.st.borrow();
+                let rows: Vec<(String, &gtk::TreeIter)> = st.rows.values().map(|(i, it)| (i.display_name(), it)).collect();
+                let ranks = model::spread(model::ranks(rows.iter().map(|(n, _)| n.as_str())));
+                for ((_, iter), rank) in rows.iter().zip(ranks) {
+                    self.store.set_value(iter, model::COL_RANK, &rank.to_value());
+                }
+            });
         }
         changed_any
     }
@@ -1270,15 +1414,16 @@ impl Pane {
     // ── Views ────────────────────────────────────────────────────────
 
     pub fn apply_view_mode(&self) {
-        self.attach_views();
         let mode = self.settings.borrow().view_mode;
         let focus = self.tree.has_focus() || self.icons.has_focus();
+        // The selection of the view that was shown, before the model goes over to the other one.
         let keys = self.selected_keys();
         // The Drives and Network pages have no list or icon view; they stay until the
         // location changes.
         if !matches!(self.location(), Location::Drives | Location::Network(_)) {
             self.stack.set_visible_child_name(if mode == ViewMode::Icons { "icons" } else { "list" });
         }
+        self.attach_views();
         // Carry the selection over to the other view.
         let st = self.st.borrow();
         for k in keys {

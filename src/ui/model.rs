@@ -174,6 +174,22 @@ impl Item {
 
 /// Writes every column of a row.
 pub fn fill_row(store: &gtk::ListStore, iter: &gtk::TreeIter, key: u64, item: &Item, rank: u32, now: i64) {
+    let values = row_values(key, item, rank, now);
+    let refs: Vec<(u32, &dyn ToValue)> = values.iter().map(|(c, v)| (*c, v as &dyn ToValue)).collect();
+    store.set(iter, &refs);
+}
+
+/// A new row, put straight into its place. A sorted store moves a row that was appended and then filled,
+/// and tells the views the new order of every row it holds for that one move; a row inserted with its
+/// values is sorted in as it arrives and announced once.
+pub fn insert_row(store: &gtk::ListStore, key: u64, item: &Item, rank: u32, now: i64) -> gtk::TreeIter {
+    let values = row_values(key, item, rank, now);
+    let refs: Vec<(u32, &dyn ToValue)> = values.iter().map(|(c, v)| (*c, v as &dyn ToValue)).collect();
+    store.insert_with_values(None, &refs)
+}
+
+/// Every column of a row, as values.
+fn row_values(key: u64, item: &Item, rank: u32, now: i64) -> Vec<(u32, glib::Value)> {
     let name = item.display_name();
     let dir = item.is_dir_like();
     let (icon, size, mtime, ct, perms, owner, group) = match item {
@@ -210,34 +226,56 @@ pub fn fill_row(store: &gtk::ListStore, iter: &gtk::TreeIter, key: u64, item: &I
     let mtime_text = if mtime == 0 { String::new() } else { human_time(mtime, now) };
     let is_special = matches!(item, Item::Fs(e) if e.kind == Kind::Special);
     let (dirsize, dirsize_text) = if dir { (-1i64, String::new()) } else if is_special { (0, String::new()) } else { (size as i64, human_size(size)) };
-    store.set(
-        iter,
-        &[
-            (COL_NAME, &name),
-            (COL_ICON, &icon),
-            (COL_SIZE, &(if dir { 0 } else { size })),
-            (COL_SIZE_TEXT, &size_text),
-            (COL_MTIME, &mtime),
-            (COL_MTIME_TEXT, &mtime_text),
-            (COL_TYPE, &util::type_description(&ct)),
-            (COL_IS_DIR, &dir),
-            (COL_KEY, &key),
-            (COL_PERMS, &perms),
-            (COL_OWNER, &owner),
-            (COL_GROUP, &group),
-            (COL_RANK, &rank),
-            (COL_DIRSIZE, &dirsize),
-            (COL_DIRSIZE_TEXT, &dirsize_text),
-            (COL_SENSITIVE, &!item.is_hidden()),
-            // A changed file needs a new thumbnail.
-            (COL_THUMB, &None::<gtk::gdk_pixbuf::Pixbuf>),
-            (COL_FOLDER, &match item {
+    vec![
+        (COL_NAME, name.to_value()),
+        (COL_ICON, icon.to_value()),
+        (COL_SIZE, (if dir { 0 } else { size }).to_value()),
+        (COL_SIZE_TEXT, size_text.to_value()),
+        (COL_MTIME, mtime.to_value()),
+        (COL_MTIME_TEXT, mtime_text.to_value()),
+        (COL_TYPE, util::type_description(&ct).to_value()),
+        (COL_IS_DIR, dir.to_value()),
+        (COL_KEY, key.to_value()),
+        (COL_PERMS, perms.to_value()),
+        (COL_OWNER, owner.to_value()),
+        (COL_GROUP, group.to_value()),
+        (COL_RANK, rank.to_value()),
+        (COL_DIRSIZE, dirsize.to_value()),
+        (COL_DIRSIZE_TEXT, dirsize_text.to_value()),
+        (COL_SENSITIVE, (!item.is_hidden()).to_value()),
+        // A changed file needs a new thumbnail.
+        (COL_THUMB, None::<gtk::gdk_pixbuf::Pixbuf>.to_value()),
+        (
+            COL_FOLDER,
+            match item {
                 Item::Found(_, f) | Item::FoundInArchive(_, _, f) => f.clone(),
                 _ => String::new(),
-            }),
-            (COL_LINK, &item.link_overlay()),
-        ],
-    );
+            }
+            .to_value(),
+        ),
+        (COL_LINK, item.link_overlay().to_value()),
+    ]
+}
+
+/// Ranks spread apart, so that a name which arrives later can usually take a rank between its two
+/// neighbours instead of every row of the folder being given a new one.
+pub fn spread(ranks: Vec<u32>) -> Vec<u32> {
+    let gap = (u32::MAX / (ranks.len() as u32).saturating_add(1)).clamp(1, RANK_GAP);
+    ranks.into_iter().map(|r| r.saturating_mul(gap)).collect()
+}
+
+/// The widest step [`spread`] leaves between two neighbouring names.
+pub const RANK_GAP: u32 = 1 << 12;
+
+/// A rank strictly between two neighbours' ranks (either may be missing, at the start or the end of the
+/// order), where there is room for one.
+pub fn rank_between(below: Option<u32>, above: Option<u32>) -> Option<u32> {
+    match (below, above) {
+        (None, None) => Some(0),
+        (None, Some(a)) => (a > 0).then(|| if a > RANK_GAP { a - RANK_GAP } else { a / 2 }),
+        (Some(b), None) => b.checked_add(RANK_GAP),
+        (Some(b), Some(a)) => (a > b.saturating_add(1)).then(|| b + (a - b) / 2),
+    }
 }
 
 /// Natural-order rank of each name, so sorting in the view compares integers.
@@ -326,6 +364,29 @@ pub fn install_sorting(store: &gtk::ListStore, folders_first: std::rc::Rc<std::c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spread_ranks_keep_their_order_and_leave_room_between() {
+        let ranks = spread(vec![2, 0, 1]);
+        assert!(ranks[1] < ranks[2] && ranks[2] < ranks[0], "{ranks:?}");
+        assert_eq!(ranks[2] - ranks[1], RANK_GAP);
+        // However many rows there are, the highest rank still fits.
+        let many = spread((0..2_000_000).collect());
+        assert!(many.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn a_new_rank_falls_between_its_neighbours_or_answers_there_is_no_room() {
+        assert_eq!(rank_between(None, None), Some(0));
+        let middle = rank_between(Some(10), Some(20)).unwrap();
+        assert!(10 < middle && middle < 20);
+        assert_eq!(rank_between(Some(10), Some(11)), None, "no rank lies between two neighbours");
+        assert!(rank_between(None, Some(RANK_GAP * 3)).is_some_and(|r| r < RANK_GAP * 3));
+        assert!(rank_between(None, Some(1)).is_some_and(|r| r < 1));
+        assert_eq!(rank_between(None, Some(0)), None);
+        assert!(rank_between(Some(7), None).is_some_and(|r| r > 7));
+        assert_eq!(rank_between(Some(u32::MAX - 1), None), None);
+    }
 
     #[test]
     fn name_order_puts_folders_first_both_ways() {

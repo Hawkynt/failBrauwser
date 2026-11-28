@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 const WORKERS: usize = 3;
+/// How long the window lends itself to marking folders or showing their sizes before it draws and takes
+/// clicks again: a folder of 36 000 folders is marked and answered over many such turns.
+const SLICE: std::time::Duration = std::time::Duration::from_millis(8);
 const SHARE_WORKERS: usize = 2;
 
 enum Msg {
@@ -120,6 +123,7 @@ pub fn update(w: &Window, pane: &Rc<Pane>) {
             let flight = in_flight.clone();
             let c2 = cancel.clone();
             glib::spawn_future_local(async move {
+                let mut began = std::time::Instant::now();
                 while let Ok(msg) = rx.recv().await {
                     let Some(p) = weak.upgrade() else { return };
                     if c2.load(Ordering::Relaxed) || p.generation() != generation {
@@ -132,17 +136,44 @@ pub fn update(w: &Window, pane: &Rc<Pane>) {
                             p.set_dir_size(&name, Some(size.bytes), size.incomplete);
                         }
                     }
+                    // Answers that are waiting already come without the window getting a turn in between.
+                    if began.elapsed() >= SLICE {
+                        glib::timeout_future_with_priority(glib::Priority::DEFAULT_IDLE, std::time::Duration::ZERO).await;
+                        began = std::time::Instant::now();
+                    }
                 }
             });
             (cancel, in_flight, tx)
         }
     };
-    for (name, path) in pane.dirs_needing_size() {
-        if !in_flight.borrow_mut().insert(name.clone()) {
-            continue;
+    let dirs = pane.dirs_needing_size();
+    let weak = Rc::downgrade(pane);
+    glib::spawn_future_local(async move {
+        let mut dirs = dirs.into_iter();
+        loop {
+            let Some(pane) = weak.upgrade() else { return };
+            if cancel.load(Ordering::Relaxed) || pane.generation() != generation {
+                return;
+            }
+            let began = std::time::Instant::now();
+            let mut done = true;
+            for (name, path) in dirs.by_ref() {
+                if !in_flight.borrow_mut().insert(name.clone()) {
+                    continue;
+                }
+                pane.set_dir_size(&name, None, false);
+                let share = failbrauwser::ops::gvfs::is_gvfs_path(&path);
+                let _ = pool(share).lock().unwrap().send(Task { name, path, cancel: cancel.clone(), reply: reply.clone() });
+                if began.elapsed() >= SLICE {
+                    done = false;
+                    break;
+                }
+            }
+            drop(pane);
+            if done {
+                return;
+            }
+            glib::timeout_future_with_priority(glib::Priority::DEFAULT_IDLE, std::time::Duration::ZERO).await;
         }
-        pane.set_dir_size(&name, None, false);
-        let share = failbrauwser::ops::gvfs::is_gvfs_path(&path);
-        let _ = pool(share).lock().unwrap().send(Task { name, path, cancel: cancel.clone(), reply: reply.clone() });
-    }
+    });
 }

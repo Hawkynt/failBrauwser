@@ -759,6 +759,9 @@ fn big_listings_do_not_freeze_the_window() {
         for i in 0..15000 {
             std::fs::write(t.join(format!("flat/f{i:05}.txt")), "").unwrap();
         }
+        for d in 0..20000 {
+            std::fs::create_dir_all(t.join(format!("dirs/d{d:05}"))).unwrap();
+        }
         for d in 0..150 {
             let dir = t.join(format!("tree/d{d:03}"));
             std::fs::create_dir_all(&dir).unwrap();
