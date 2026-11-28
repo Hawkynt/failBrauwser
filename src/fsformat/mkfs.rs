@@ -189,6 +189,20 @@ pub fn label_row(rows: &[Row]) -> Option<&Row> {
     rows.iter().filter(|row| score(row) >= 2).max_by_key(|row| score(row))
 }
 
+/// The switches the window arrives with ticked for a type, each with the value it carries. `mkfs.fat` and
+/// `mkfs.msdos` ask FAT16 and `mkfs.vfat` FAT32, the file systems their words name; and the tools that refuse
+/// a device which already holds a file system unless told to overwrite it arrive told so, since the window
+/// has asked the person before anything runs — measured on a loop device holding NTFS: mkfs.btrfs, mkfs.xfs
+/// and mkfs.f2fs refused without `-f`, while mke2fs, mkfs.fat, mkfs.exfat, mkfs.ntfs and mkudffs wrote over it.
+pub fn presets(kind: &str) -> &'static [(&'static str, Option<&'static str>)] {
+    match kind {
+        "fat" | "msdos" => &[("-F", Some("16"))],
+        "vfat" => &[("-F", Some("32"))],
+        "btrfs" | "xfs" | "f2fs" | "bcachefs" => &[("-f", None)],
+        _ => &[],
+    }
+}
+
 /// The spelling a command names a row by: the short one where the row has one, since every getopt takes a
 /// short switch and its value as two arguments, and the long one otherwise.
 pub fn spelling(row: &Row) -> &str {
@@ -540,6 +554,18 @@ mod tests {
 
     /// Every tool this machine had answered with rows, in the shape it printed — a line per switch, or a
     /// synopsis of brackets — and the switches a person needs most stand among them with the right shape.
+    #[test]
+    fn every_preset_is_a_switch_the_tool_s_own_usage_names_as_it_is_given() {
+        for (kind, file) in [("fat", "mkfs.fat.txt"), ("msdos", "mkfs.fat.txt"), ("vfat", "mkfs.fat.txt"), ("btrfs", "mkfs.btrfs.txt"), ("xfs", "mkfs.xfs.txt"), ("f2fs", "mkfs.f2fs.txt"), ("bcachefs", "mkfs.bcachefs.txt")] {
+            let rows = parse(&fixture(file));
+            assert!(!presets(kind).is_empty(), "{kind} arrives with nothing ticked");
+            for (switch, value) in presets(kind) {
+                assert_eq!(row(&rows, switch).takes_value, value.is_some(), "{kind}: {switch} is preset as the usage does not name it");
+            }
+        }
+        assert!(presets("ext4").is_empty() && presets("ntfs").is_empty(), "a tool that overwrites without being told is told nothing");
+    }
+
     #[test]
     fn every_real_tool_s_usage_becomes_its_rows() {
         let at_least = [("mkfs.fat.txt", 20), ("mkfs.exfat.txt", 15), ("mkfs.ntfs.txt", 15), ("mkfs.udf.txt", 30), ("mkfs.btrfs.txt", 20), ("mkfs.f2fs.txt", 20), ("mkfs.ext4.txt", 25), ("mkfs.xfs.txt", 15), ("mkfs.nilfs2.txt", 10), ("mkfs.ocfs2.txt", 15), ("mkfs.apfs.txt", 6), ("mkfs.jfs.txt", 7), ("mkfs.gfs2.h.txt", 10), ("mkfs.bcachefs.txt", 50), ("mkfs.hfsplus.txt", 10), ("mkfs.minix.txt", 5), ("mkfs.bfs.txt", 5), ("mkfs.reiserfs.txt", 10), ("mkfs.reiser4.txt", 8)];

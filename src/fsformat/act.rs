@@ -723,10 +723,19 @@ fn elevated(act: &str, arguments: &[String]) -> Result<String, String> {
     let outcome = outcome_path(act);
     let _ = std::fs::remove_file(&outcome);
     let started = start_elevated(&elevated_arguments(act, &outcome, arguments));
-    let answer = std::fs::read_to_string(&outcome);
+    let answer = std::fs::read_to_string(&outcome).ok();
     let _ = std::fs::remove_file(&outcome);
-    started?;
-    let text = answer.map_err(|_| format!("The privileged run of {act} wrote no answer."))?;
+    answer_of(act, started, answer)
+}
+
+/// What a privileged run answered. A refused act ends that run with a code that is no success, and its
+/// answer is the refusal in the tool's own words: the start's error only stands where no answer was written
+/// at all — consent refused, or a run that never began.
+fn answer_of(act: &str, started: Result<(), String>, answer: Option<String>) -> Result<String, String> {
+    let Some(text) = answer else {
+        started?;
+        return Err(format!("The privileged run of {act} wrote no answer."));
+    };
     let (ok, text) = read_outcome(&text);
     if ok { return Ok(text); }
     Err(text)
@@ -774,6 +783,16 @@ mod tests {
     use super::*;
     use FormatOption::*;
     use Value::*;
+
+    #[test]
+    fn a_refusal_the_privileged_run_wrote_is_answered_in_its_own_words_and_not_by_its_exit_code() {
+        let refused = outcome_text(false, "mkfs.xfs: /dev/loop0 appears to contain an existing filesystem (ntfs).");
+        assert_eq!(answer_of(FORMAT, Err(String::new()), Some(refused)), Err("mkfs.xfs: /dev/loop0 appears to contain an existing filesystem (ntfs).".into()));
+        assert_eq!(answer_of(FORMAT, Ok(()), Some(outcome_text(true, "done"))), Ok("done".into()));
+        // No answer at all: the start's own words, and where it has none, that nothing was answered.
+        assert_eq!(answer_of(FORMAT, Err("Request dismissed".into()), None), Err("Request dismissed".into()));
+        assert!(answer_of(FORMAT, Ok(()), None).unwrap_err().contains("wrote no answer"));
+    }
 
     #[test]
     fn an_answer_round_trips_both_verdicts_and_their_words() {

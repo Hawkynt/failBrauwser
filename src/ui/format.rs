@@ -439,9 +439,10 @@ impl Page {
 
     /// The switches of the chosen tool: every one its usage names, as a tick, and with an entry for its value
     /// where the tool answered that it takes one — all of them inside the section that opens. The row the
-    /// tool names for the label is answered by the name entry and stands nowhere else. `mkfs.fat` and
-    /// `mkfs.msdos` arrive asking FAT16 and `mkfs.vfat` FAT32, the file systems their words name, and a person
-    /// can change either (README: *Over there every mkfs this machine has, with every option it names*).
+    /// tool names for the label is answered by the name entry and stands nowhere else. The switches of
+    /// [`mkfs::presets`] arrive ticked — FAT16 or FAT32 by the tool's word, overwrite for the tools that refuse
+    /// a used device without it — and a person can change each (README: *Over there every mkfs this machine
+    /// has, with every option it names*).
     #[cfg(not(windows))]
     fn fill(&self) {
         self.clear();
@@ -449,11 +450,7 @@ impl Page {
         let Some(tool) = self.chosen() else { return };
         let rows = mkfs::rows(&tool);
         let label_row = mkfs::label_row(&rows).cloned();
-        let preset = match tool.kind.as_str() {
-            "fat" | "msdos" => Some(("-F", "16")),
-            "vfat" => Some(("-F", "32")),
-            _ => None,
-        };
+        let presets = mkfs::presets(&tool.kind);
         let mut at = 0;
         for row in rows {
             if label_row.as_ref() == Some(&row) { continue; }
@@ -475,8 +472,8 @@ impl Page {
             said.style_context().add_class("dim-label");
             said.set_max_width_chars(44);
             self.more.attach(&said, 2, at, 1, 1);
-            if let (Some((name, preset)), Some(entry)) = (preset, value.as_ref()) && row.names(name) {
-                entry.set_text(preset);
+            if let Some((_, preset)) = presets.iter().find(|(name, _)| row.names(name)) {
+                if let (Some(preset), Some(entry)) = (preset, value.as_ref()) { entry.set_text(preset); }
                 tick.set_active(true);
             }
             self.switches.borrow_mut().push(Switch { row, tick, value });

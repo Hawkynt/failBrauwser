@@ -1086,7 +1086,10 @@ held to the label limit and pinned whole in the two text files, as on Windows. A
 switch (minix, gfs2) is formatted without a name, and the entry says so instead of dropping what was typed.
 `mkfs.fat` arrives asking FAT16 and `mkfs.vfat` FAT32 — their `-F` switch ticked with 16 or 32 — because the
 program would otherwise pick the FAT size by the volume's, and a 64 MB stick came out FAT16 when FAT32 was
-chosen. The device the format would be written on is asked of this machine before any tool: one it does not
+chosen. `mkfs.btrfs`, `mkfs.xfs`, `mkfs.f2fs` and `mkfs.bcachefs` arrive with their overwrite switch `-f`
+ticked: run as the administrator on a loop device holding NTFS, the first three refused to write over it
+without one, while the window has already asked whether everything on the volume may go. A refused format
+answers in the tool's own words. The device the format would be written on is asked of this machine before any tool: one it does not
 have is refused *<device> is no device this machine has to format*, the same words on every machine. The
 privileged run trusts nothing of this: it looks the program up again by its name among the programs this
 machine has, asks it for its usage again, and starts it only with switches that usage names — each followed
