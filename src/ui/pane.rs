@@ -168,6 +168,17 @@ impl Pane {
         txt.set_property("alignment", gtk::pango::Alignment::Center);
         icons.pack_start(&txt, false);
         icons.add_attribute(&txt, "text", model::COL_NAME as i32);
+        // Names stand in two lines at most (see apply_zoom_sizes); the whole name is the item's tooltip, as
+        // plain text — the tooltip column would read it as markup, and a name may hold & or <.
+        icons.set_has_tooltip(true);
+        icons.connect_query_tooltip(|view, x, y, keyboard, tooltip| {
+            let (mut x, mut y) = (x, y);
+            let Some((model, path, iter)) = view.tooltip_context(&mut x, &mut y, keyboard) else { return false };
+            let name: String = model.value(&iter, model::COL_NAME as i32).get().unwrap_or_default();
+            tooltip.set_text(Some(&name));
+            view.set_tooltip_item(tooltip, &path);
+            true
+        });
         let icon_scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         icon_scroll.add(&icons);
 
@@ -239,6 +250,13 @@ impl Pane {
         });
         *pane.weak.borrow_mut() = Rc::downgrade(&pane);
         pane.apply_zoom_sizes();
+        // The two lines the icon names get are lines of the font the view draws in, which the theme can change.
+        let weak = Rc::downgrade(&pane);
+        pane.icons.connect_style_updated(move |_| {
+            if let Some(pane) = weak.upgrade() {
+                pane.apply_zoom_sizes();
+            }
+        });
         pane.build_columns();
         pane.apply_view_mode();
         pane.apply_sort();
@@ -1452,6 +1470,12 @@ impl Pane {
         let item = (grid + 40).max(112);
         self.icons.set_item_width(item);
         self.grid_text.set_wrap_width(item - 4);
+        // Two lines of the name at most, the rest cut off (the tooltip holds it whole): the icon view measures
+        // the text of every item each time it lays them out, and a cell of a fixed size is not measured,
+        // which halves what 40 000 items hold the window for.
+        let metrics = self.icons.pango_context().metrics(None, None);
+        let line = ((metrics.ascent() + metrics.descent()) as f64 / gtk::pango::SCALE as f64).ceil() as i32;
+        self.grid_text.set_fixed_size(item - 4, 2 * line + 2);
     }
 
     /// Redraws both views at the zoom levels from the settings.
