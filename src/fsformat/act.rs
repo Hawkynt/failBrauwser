@@ -364,8 +364,31 @@ fn run_unicon(arguments: &[String]) -> Result<String, String> {
 
 /// The file one act of one instance answers into: named for the act and for this process, so two windows
 /// cannot answer into each other's file.
+/// On Linux it lies in the user's own runtime folder (mode 0700), never in the shared `/tmp`, where
+/// another account could put a link under that predictable name for the privileged run to write through.
 pub fn outcome_path(act: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("failbrauwser-{act}-{}.out", std::process::id()))
+    #[cfg(not(windows))]
+    let dir = {
+        let dir = gtk::glib::user_runtime_dir().join("failbrauwser");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    };
+    #[cfg(windows)]
+    let dir = std::env::temp_dir();
+    dir.join(format!("failbrauwser-{act}-{}.out", std::process::id()))
+}
+
+/// Writes the answer as a new file: never through a link and never into a file that is already there
+/// (the window takes the old one away before it starts the privileged run).
+fn write_outcome(path: &str, text: &str) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW).mode(0o600);
+    }
+    std::io::Write::write_all(&mut options.open(path)?, text.as_bytes())
 }
 
 /// The answer of a privileged run: whether the act worked, and the words that go with it.
@@ -424,7 +447,7 @@ pub fn execute(args: &[String]) -> i32 {
     if let Some(path) = outcome.filter(|path| !path.is_empty()) {
         // The file is the whole answer: a refusal is written into it as well, so that the window never has
         // to tell a refused act apart from a run that never started.
-        let _ = std::fs::write(&path, outcome_text(ok, &text));
+        let _ = write_outcome(&path, &outcome_text(ok, &text));
     }
     if ok { 0 } else { 1 }
 }
@@ -794,6 +817,20 @@ mod tests {
         assert!(answer_of(FORMAT, Ok(()), None).unwrap_err().contains("wrote no answer"));
     }
 
+    /// The privileged run writes its answer only as a new file: a link under that name is not followed.
+    #[cfg(unix)]
+    #[test]
+    fn the_answer_is_never_written_through_a_link() {
+        let here = tempfile::tempdir().expect("a folder of its own");
+        let victim = here.path().join("victim");
+        std::fs::write(&victim, b"keep me").expect("a file");
+        let link = here.path().join("answer.out");
+        std::os::unix::fs::symlink(&victim, &link).expect("a planted link");
+        assert!(write_outcome(&link.to_string_lossy(), "ok\nwords").is_err());
+        assert_eq!(std::fs::read(&victim).expect("the file"), b"keep me");
+        assert!(outcome_path(FORMAT).starts_with(gtk::glib::user_runtime_dir()), "the answer lies in the user's own runtime folder");
+    }
+
     #[test]
     fn an_answer_round_trips_both_verdicts_and_their_words() {
         let written = outcome_text(true, "The volume was formatted.\nEverything on it is gone.");
@@ -860,8 +897,12 @@ mod tests {
         // is the only place a format of this feature is measured, on the stick it names. Over there the named
         // program is no longer the refusal — its own usage is the switch list, and a switch that list does
         // not name is refused before the tool exists, whether or not this machine happens to hold the tool.
+        // A machine without that tool refuses it before its usage is asked; either way nothing runs.
         #[cfg(not(windows))]
-        assert!(run_format(&["mkfs.exfat".into(), "-fb-not-a-real-switch".into(), "/dev/fake-photos".into()]).unwrap_err().contains("is not a switch"), "a switch the tool's usage does not name is refused, not run");
+        {
+            let why = run_format(&["mkfs.exfat".into(), "-fb-not-a-real-switch".into(), "/dev/fake-photos".into()]).unwrap_err();
+            assert!(why.contains("is not a switch") || why.contains("is not a format program this machine has"), "a switch the tool's usage does not name is refused, not run: {why}");
+        }
         // The mark travels as a flag of the act and is taken out before the tool exists; that it never
         // reaches a command is the other test's claim. What this one holds is the guard's own rule: an
         // argument that is no switch at all is refused before the tool is started.

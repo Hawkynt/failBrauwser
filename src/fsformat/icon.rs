@@ -352,7 +352,11 @@ const STAGED: &str = ".fbtmp";
 /// and a name somebody else holds open is met at the move, where the machine answers instead of waiting.
 fn put(root: &Path, name: &str, bytes: &[u8], hidden: bool) -> Result<(), Failure> {
     let staged = root.join(format!("{name}{STAGED}"));
-    std::fs::write(&staged, bytes).map_err(|e| refused(&staged, name, "could not be staged", e))?;
+    // A staged name left by an interrupted act, or put there by somebody else (a link to a file
+    // elsewhere, which a privileged run would otherwise write through), goes first; the bytes then go
+    // into a file made new here, never through a link.
+    let _ = std::fs::remove_file(&staged);
+    write_new(&staged, bytes).map_err(|e| refused(&staged, name, "could not be staged", e))?;
     let stood = std::fs::metadata(&staged).map(|meta| meta.len()).unwrap_or_default();
     if stood != bytes.len() as u64 {
         let _ = std::fs::remove_file(&staged);
@@ -364,6 +368,13 @@ fn put(root: &Path, name: &str, bytes: &[u8], hidden: bool) -> Result<(), Failur
         return Err(refused(&root.join(name), name, "could not be put in place", e));
     }
     Ok(())
+}
+
+/// A file made new with these bytes: refused where anything, a link included, already stands there.
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    std::io::Write::write_all(&mut file, bytes)?;
+    file.sync_all()
 }
 
 /// Taking back what an act wrote, newest first, and naming what would not go away: a file still standing after
@@ -756,6 +767,21 @@ mod tests {
     }
 
     /// A staged name of ours is ours by its name alone, so *Remove device icon* takes it with the four — that is
+    /// A link planted under a staged name is taken away, not written through: a privileged run would
+    /// otherwise overwrite whatever file the link names.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_under_a_staged_name_is_never_written_through() {
+        let here = Root::fresh();
+        let elsewhere = tempfile::tempdir().expect("a folder off the stick");
+        let victim = elsewhere.path().join("victim");
+        std::fs::write(&victim, b"keep me").expect("a file off the stick");
+        std::os::unix::fs::symlink(&victim, here.path().join(format!("{AUTORUN}{STAGED}"))).expect("a planted link");
+        create_stick(here.path());
+        assert_eq!(std::fs::read(&victim).expect("the file off the stick"), b"keep me");
+        assert!(!std::fs::symlink_metadata(here.path().join(AUTORUN)).expect("autorun.inf").file_type().is_symlink());
+    }
+
     /// what an act interrupted between its two moves leaves behind.
     #[test]
     fn a_staged_name_of_ours_goes_with_the_four_when_the_icon_is_taken_away() {
