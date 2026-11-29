@@ -62,6 +62,16 @@ if (Test-Path -LiteralPath (Join-Path $sysroot 'bin\gdk-pixbuf-query-loaders.exe
     Copy-Item (Join-Path $sysroot 'bin\gdk-pixbuf-query-loaders.exe') (Join-Path $binOut 'gdk-pixbuf-query-loaders.exe') -Force
 }
 
+# GLib's spawn machinery runs a small helper EXE of its own, and looks it up next to the
+# libglib DLL that asks for it — an import-table walk can never name it, and without it
+# every "open with this machine's default application" (util.rs: launch_default_for_uri)
+# answers *failed to execute helper program*. The console twin rides along: which twin
+# GLib asks for is the caller's flags' answer, not a fact the packager can predict.
+foreach ($h in 'gspawn-win64-helper.exe', 'gspawn-win64-helper-console.exe') {
+    if (-not (Test-Path -LiteralPath (Join-Path $sysroot "bin\$h"))) { throw "runtime asset missing: bin\$h" }
+    Copy-Item (Join-Path $sysroot "bin\$h") (Join-Path $binOut $h) -Force
+}
+
 # Breadth-first over the import graph of the program and every plugin.
 $unknown = @()
 while ($queue.Count) {

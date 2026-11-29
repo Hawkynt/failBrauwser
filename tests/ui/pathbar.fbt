@@ -26,5 +26,4 @@ action win.reload
 # A long path in a narrow window still shows its last step.
 size 520 400
 open $T/a/b/c/a-rather-long-folder-name/another-long-folder-name/and-the-last-one
-sleep 300
-expect-last-crumb and-the-last-one
+wait-last-crumb and-the-last-one

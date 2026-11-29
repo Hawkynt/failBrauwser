@@ -1,0 +1,5 @@
+mkfs.nilfs2: invalid option -- '-'
+Usage: mkfs.nilfs2 [-b block-size] [-B blocks-per-segment] [-c] [-f]
+       [-L volume-label] [-m reserved-segments-percentage]
+       [-O feature[,...]]
+       [-hnqvKV] device

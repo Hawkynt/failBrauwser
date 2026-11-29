@@ -1,0 +1,16 @@
+mkfs.jfs: invalid option -- '-'
+mkfs.jfs version 1.1.15, 04-Mar-2011
+
+Usage:  mkfs.jfs [-cOqV] [-j log_device] [-J options] [-L vol_label] [-s log_size] device [ blocks ]
+
+Emergency help:
+ -c            Check device for bad blocks before building file system.
+ -O            Provide case-insensitive support for OS/2 compatability.
+ -q            Quiet execution.
+ -V            Print version information only.
+ -j log_device Set external journal device.
+ -J options    Set external journal options.
+ -L vol_label  Set volume label for the file system.
+ -s log_size   Set log size (in megabytes).
+
+NOTE: -j and -J cannot be used at the same time.

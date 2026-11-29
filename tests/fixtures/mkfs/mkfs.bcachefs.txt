@@ -1,0 +1,106 @@
+bcachefs format - create a new bcachefs filesystem on one or more devices
+Usage: bcachefs format [OPTION]... <devices>
+
+Options:
+      --block_size=size        Filesystem block size
+      --btree_node_size=size   Btree node size, default 256k
+      --errors=(continue|fix_safe|panic|ro)
+                               Action to take on filesystem error
+      --write_error_timeout    Number of consecutive write errors allowed before kicking out a device
+      --metadata_replicas=#    Number of metadata replicas (journal and btree)
+      --data_replicas=#        Number of data replicas (erasure coding currently caps this at 3, RAID6)
+      --encoded_extent_max=size
+                               Maximum size of checksummed/compressed extents
+      --metadata_checksum=(none|crc32c|crc64|xxhash)
+                               Checksum type for metadata writes
+      --data_checksum=(none|crc32c|crc64|xxhash)
+                               Checksum type for data writes
+      --checksum_err_retry_nr  Number of read retries on checksum error
+      --compression            Compression type for data writes
+      --background_compression Compression type for background moves
+      --str_hash=(crc32c|crc64|siphash)
+                               Hash function for directory entries and xattrs
+      --metadata_target=(target)
+                               Device or label for metadata writes
+      --foreground_target=(target)
+                               Device or label for foreground writes
+      --background_target=(target)
+                               Device or label to move data to in the background
+      --promote_target=(target)
+                               Device or label to promote data to on read
+      --erasure_code, --noerasure_code
+                               Enable erasure coding (RAID5/6; data replicas are capped at 3)
+      --ec_max_data_blocks     Cap data blocks per EC stripe (0 = use all active devs)
+      --casefold, --nocasefold Dirent lookups are casefolded
+      --inodes_32bit, --noinodes_32bit
+                               Constrain inode numbers to 32 bits
+      --shard_inode_numbers_bits
+                               Shard new inode numbers by CPU id
+      --gc_reserve_percent=%   Percentage of disk space to reserve for copygc
+      --gc_reserve_bytes=%     Amount of disk space to reserve for copygc
+
+                               Takes precedence over gc_reserve_percent if set
+      --root_reserve_percent=% Percentage of disk space to reserve for superuser
+      --wide_macs, --nowide_macs
+                               Store full 128 bits of cryptographic MACs, instead of 80
+      --acl, --noacl           Enable POSIX acls
+      --usrquota, --nousrquota Enable user quotas
+      --grpquota, --nogrpquota Enable group quotas
+      --prjquota, --noprjquota Enable project quotas
+      --write_degraded=(degraded|yes|no)
+                               Write fewer copies than asked for rather than returning ENOSPC; the default does so only while a device is missing or not read-write
+      --missing_dev_timeout    Seconds to wait at mount for member devices that haven't appeared yet, before applying the degraded action; 0 means use the built-in default
+      --scrub_journal_max_rewind_secs
+                               Maximum time in seconds the journal scrub will rewind (default 10)
+      --journal_transaction_names, --nojournal_transaction_names
+                               Log transaction function names in journal
+      --allocator_stuck_timeout
+                               Default timeout in seconds for stuck allocator messages
+      --nocow, --nonocow       Nocow mode: Writes will be done in place when possible.
+
+                               Snapshots and reflink will still cause writes to be COW
+
+                               Implicitly disables data checksumming, compression and encryption
+--replicas=#             Sets both data and metadata replicas
+                               With erasure coding, data replicas are capped at 3 (RAID6)
+      --encrypted              Enable whole filesystem encryption (chacha20/poly1305)
+      --passphrase_file=file   File containing passphrase used for encryption/decryption
+      --no_passphrase          Store master encryption key unencrypted in superblock
+  -L, --fs_label=label
+  -U, --uuid=uuid
+      --superblock_size=size
+      --version=version        Create filesystem with specified on disk format version instead of the latest
+      --source=path            Initialize the bcachefs filesystem from this root directory
+
+Device specific options:
+      --state=(rw|ro|evacuating|spare)
+                               rw,ro,failed,spare
+      --label=(label)          Device label: position in the label tree
+      --failure_domain=(domain)
+                               Failure domain: devices sharing a name are in the
+
+                               same failure domain; allocation spreads replicas
+
+                               across domains (a hard requirement for erasure
+
+                               coded stripe blocks)
+      --bucket_size=size       Specifies the bucket size; must be greater than the btree node size
+      --durability=n           Data written to this device will be considered
+
+                               to have already been replicated n times
+      --data_allowed=types     Allowed data types for this device: journal, btree, and/or user
+      --discard, --nodiscard   Enable discard/TRIM support
+      --rotational, --norotational
+                               Disk is rotational; different behaviour for reconcile
+--fs_size=size           Size of filesystem on device
+  -l, --label=label            Disk label
+
+  -f, --force
+  -q, --quiet                  Only print errors
+  -v, --verbose                Verbose filesystem initialization
+  -h, --help                   Display this help and exit
+
+Device specific options must come before corresponding devices, e.g.
+  bcachefs format --label cache /dev/sdb /dev/sdc
+
+Report bugs to <linux-bcachefs@vger.kernel.org>

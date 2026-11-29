@@ -1,0 +1,218 @@
+# Renaming a volume and formatting one are reached from the drives windows, and each tells its refusal
+# in the act's own words before a command exists (README: *Renaming a volume*, *Formatting a volume*).
+# The volume driven here is a stand-in whose file system and format offer the scenario names: it holds no
+# drive letter, so the act answers for it without any volume of this machine being touched and without a
+# consent dialog anywhere.
+fake-volume Photos = $T/photos : ntfs : NTFS,exFAT,FAT32
+# A second stand-in, named by the scenario and by nothing on this machine: a 64 GB stick whose size stands
+# past the format tool's measured band, so its FAT32 is offered by the machine's own engine alone (README:
+# the engine paragraph of *Formatting a volume*) and the page fills that choice from the engine's rows.
+fake-volume fat32stick = $T/fat32stick : exFAT : FAT32,exFAT : 64097484800
+# A stand-in disk image of this run's own, mounted later, so the two device-icon verbs have a volume that
+# names a folder: the folder it names is a folder of this run, and nothing of the machine's volumes is written.
+fake-image $T/backup.ntfs = $T/inside
+action win.drives
+wait-drive Photos
+# The Label row is an entry you type into, and the Rename button beside it answers only while the typed
+# name differs from what the volume says.
+drive-properties Photos
+expect-properties-button Rename = none
+properties-set label-entry = Family Pictures
+expect-properties-button Rename = on
+properties-set label-entry = Photos
+expect-properties-button Rename = none
+# A name longer than the file system holds is cut at a word boundary, and the variant the volume itself
+# carries is shown beside the entry before anything is written. A name nothing can carry is refused where
+# it is typed: the button appears, because the text differs, and stays shut.
+properties-set label-entry = Family Pictures of the summer holidays
+wait-properties-text the volume itself carries
+expect-properties-button Rename = on
+properties-set label-entry = Photos:2026
+wait-properties-text cannot hold
+expect-properties-button Rename = off
+properties-button Close
+# The volume this machine runs Windows from is named out of both acts, and its name is no entry at all.
+!win drive-properties $C
+!win expect-properties-button Rename = none
+!win expect-properties-button Format… = off
+# The two device-icon verbs *are* offered for the volume Windows runs from — it names a folder and is not
+# read-only — and they are named here, never pressed, because pressing them would write onto that volume.
+!win expect-properties-button Create device icon… = on
+!win expect-properties-button Remove device icon = on
+!win properties-button Close
+# The row menu and the properties window open the same format window.
+drives-menu Photos : Format…
+expect-format-text Everything on it is gone
+expect-format-button = off
+# The window opens on the file system the volume already holds, and shows only the options that one has a
+# switch for: NTFS has a compression row and FAT32 has none, while both have an allocation unit. Over there
+# the rows come from that machine's tool, and which rows a tool names is the machine's answer — only the
+# tool-independent ones are asserted on both sides.
+!win expect-format-text Compress new files by default
+!win expect-format-text Allocation unit size
+format-set fs-choice = FAT32
+expect-no-format-text Compress new files by default
+!win expect-format-text Allocation unit size
+format-set fs-choice = NTFS
+# Four choices answer without opening anything, and every other row of the table stands behind a section that
+# opens and closes: the log-size row and the encryption mark are there and hidden, and what a person clicks
+# shows them. Closing the section again takes the row from the eye and keeps what was set in it, because
+# hiding a section is no way of unchoosing what the act is handed. The encryption mark belongs to NTFS alone:
+# exFAT has no such row at all, since there is nothing there to mark (README: *Four choices stay in front of
+# you*, *Encryption is the one mark this system's format tool cannot make*).
+# Over there two rows stand outside this table's reach by rule rather than by machine: no tool over there
+# names a log-size switch, and the encryption mark is what no mkfs makes — those two answers are the same on
+# every machine there, and the name entry belongs to the act, so all three are held to.
+expect-format-row volume-name = shown
+!win expect-format-row allocation-unit = shown
+!win expect-format-row quick = shown
+!win expect-format-row log-size = hidden
+!win expect-format-row encryption = hidden
+!unix expect-format-row log-size = none
+!unix expect-format-row encryption = none
+format-advanced = on
+!win expect-format-row log-size = shown
+!win expect-format-row encryption = shown
+!win format-set log-size = 4096
+format-advanced = off
+!win expect-format-row log-size = hidden
+!win expect-format-value log-size = 4096
+format-set fs-choice = exFAT
+expect-format-row encryption = none
+expect-format-row compression = none
+!win expect-format-row allocation-unit = shown
+format-set fs-choice = NTFS
+# The name the volume is called, and the shorter one it carries.
+format-set volume-name = Family Pictures of the summer holidays in 2026
+expect-format-text the volume itself carries
+# The format button answers once the volume is named by hand, and the words it asks for are shown beside
+# the entry that types them.
+expect-format-text Type /dev/fake-Photos to format
+expect-format-button = off
+format-set confirm-entry = /dev/fake-Photos
+expect-format-button = on
+# Over there every switch the tool's own usage names is a row of the Advanced section — the one it names for
+# the label excepted, since the name entry answers that one — and a switch that takes a value is passed with
+# one or not at all: ticking it keeps Format shut until a value is typed, and typing a value ticks it (README:
+# *Over there every mkfs this machine has, with every option it names*).
+!unix expect-format-row flag:-Q = hidden
+!unix expect-format-row flag:-L = none
+!unix format-advanced = on
+!unix expect-format-row flag:-Q = shown
+!unix format-set flag:-c = on
+!unix expect-format-button = off
+!unix format-set value:-c = 4096
+!unix expect-format-button = on
+!unix format-clear value:-c
+!unix format-set flag:-c = off
+!unix expect-format-button = on
+!unix format-advanced = off
+# Quick is ticked from the start, and the tool states that `/Q` overrides the pass count, so the pass count
+# is no row at all while quick is ticked: it comes back when the tick goes away and goes again when it
+# returns. A row the choice does not carry answers nothing, so the act is never handed both at once. Whether
+# the quick row stands at all is the machine's answer over there, so the dance belongs to this side.
+expect-no-format-text Overwrite passes
+!win format-set quick = off
+!win expect-format-text Overwrite passes
+!win format-set quick = on
+expect-no-format-text Overwrite passes
+# The device icon is a box of its own above the confirmation, not a row of the option grid: it contributes no
+# switch, because it arrives as the four files that carry it. The shape it draws is chosen from the nine, and
+# the words the machine gave are spelled out beside the dropdown — the same dropdown and the same words the
+# *Create device icon* window shows.
+expect-format-text Write a device icon
+expect-format-text Device shape:
+expect-format-text detected:
+format-set device-shape = msd
+format-set device-icon = on
+# Pressing it hands the choice to the act, which answers for a stand-in naming no drive: on Windows there
+# is no letter to format, and over there the device the format would be written on is asked before this
+# machine's tools are — the stand-in's device stands on no machine, so the same words answer there on every
+# machine and no tool of any kind starts. The window closes either way.
+format-accept
+# The answer is the act's own words, told in a window: on Windows a stand-in naming no drive letter cannot
+# be formatted at all, and over there one naming a device this machine does not have is refused the same
+# way, in words that stand before any availability probe of the machine.
+!win wait-dialog This volume has no drive letter to format
+!unix wait-dialog is no device this machine has
+!win dialog-button This volume has no drive letter to format : Close
+!unix dialog-button is no device this machine has : Close
+expect-format-button = none
+# The properties window of the same volume answers again afterwards, and the two device-icon verbs are shut
+# for it: the act refuses this stand-in because it names no folder, and that refusal is why they are shut.
+drive-properties Photos
+expect-properties-button Format… = on
+expect-properties-button Create device icon… = off
+expect-properties-button Remove device icon = off
+properties-button Close
+# The 64 GB stand-in opens its format page from the same menu. FAT32 stands in its offer although no unit
+# the tool takes keeps this size inside the tool's own cluster band — past that band the machine's engine
+# carries it (README: the engine paragraph of *Formatting a volume*) — and the page fills that choice from
+# the engine's rows: only the allocation unit this machine answered the engine back with, and no overwrite
+# row at all even with quick unticked, because the engine names no parameter for it.
+wait-drive fat32stick
+drives-menu fat32stick : Format…
+format-set fs-choice = FAT32
+# Over there mkfs.vfat is the same program as mkfs.fat, which would pick the FAT size by the volume's, so the
+# choice of FAT32 arrives asking for it: its -F switch ticked with 32.
+!unix expect-format-value flag:-F = on
+!unix expect-format-value value:-F = 32
+!win expect-format-row allocation-unit = shown
+!win format-set allocation-unit = 8192
+!win expect-format-value allocation-unit = 8192
+!win format-set quick = off
+!win expect-format-row overwrite = none
+!win expect-no-format-text Overwrite passes
+# The same stick holds a choice the tool's band does carry: exFAT answers with the tool's own unit list —
+# which has a 4096 the engine never named — and its overwrite row, inside the opened Advanced section,
+# stands once quick is unticked. Engine and tool are decided per choice, not per volume.
+!win format-set fs-choice = exFAT
+!win format-set allocation-unit = 4096
+!win expect-format-value allocation-unit = 4096
+!win format-advanced = on
+!win expect-format-row overwrite = hidden
+!win format-set quick = off
+!win expect-format-row overwrite = shown
+!win format-advanced = off
+!win format-set fs-choice = FAT32
+# The proposal standing beside the name entry can be cleared, and with it the words beside it: the act is
+# then handed no name at all, so this format writes no label — on the engine's path the name never rides in
+# the command either, it would be written after the format.
+!win expect-format-text the volume itself carries
+!win format-clear volume-name
+!win expect-no-format-text the volume itself carries
+# Pressing the engine-borne choice passes the offer gate and answers with the stand-in's own refusal: no
+# drive letter, no command, and therefore nothing the engine would be asked either.
+expect-format-button = off
+format-set confirm-entry = /dev/fake-fat32stick
+format-accept
+!win wait-dialog This volume has no drive letter to format
+!unix wait-dialog is no device this machine has
+!win dialog-button This volume has no drive letter to format : Close
+!unix dialog-button is no device this machine has : Close
+# The stand-in image is mounted through its file first, because a device icon needs a volume naming a folder.
+open $T
+select backup.ntfs
+action win.mount-image
+wait-location $T/inside
+action win.drives
+wait-drive backup.ntfs
+# *Create device icon…* names the shape before anything is written, and nothing is written until *Create* is
+# pressed. The evidence beside the dropdown says what the machine could not tell. The answer is the act's own
+# words, naming the files that stand, and the file it wrote names the data name that shape carries.
+drives-menu backup.ntfs : Create device icon…
+expect-icon-text The four files are written onto this volume
+expect-icon-text Device shape:
+expect-icon-text nothing detected:
+expect-icon-button = on
+icon-set device-shape = msd
+icon-accept
+wait-dialog The device icon stands on
+dialog-button The device icon stands on : Close
+expect-icon-button = none
+wait-file-text $T/inside/autorun.inf = ModelName=micro SD card
+wait-file-text $T/inside/autorun.inf = icon=folder.ico
+# *Remove device icon* takes those four away again and says so; the folder is left with nothing of ours in it.
+drives-menu backup.ntfs : Remove device icon
+wait-dialog taken away from
+dialog-button taken away from : Close

@@ -1,0 +1,74 @@
+# Every push and pull request is built on Linux and for Windows, both without a single warning, and the tests
+# that need no display are run: a change made on one system cannot break the other unseen.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update
+          # The SVG loader draws the link overlays, a font the words on a device icon's band, and uidmap's
+          # subordinate users are who the Backup Mode tests hand files to.
+          sudo apt-get install -y build-essential pkg-config libgtk-3-dev librsvg2-common fonts-dejavu-core uidmap \
+            git mercurial subversion cvs dosfstools exfatprogs ntfs-3g udftools e2fsprogs btrfs-progs xfsprogs f2fs-tools
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build, release and every target
+        run: |
+          cargo build --release
+          cargo build --all-targets
+      - name: Archive helper
+        run: make helper
+      - name: Tests that need no display
+        run: |
+          targets=$(ls tests/*.rs | xargs -n1 basename | sed 's/\.rs$//' | grep -v '^ui_' | sed 's/^/--test /')
+          cargo test --no-fail-fast --lib --bins $targets
+
+  helper-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Archive helper tests
+        run: dotnet test helper/FbArchive.Tests/FbArchive.Tests.csproj "-p:CwbRoot=$PWD/vendor/compressionworkbench" --nologo
+
+  windows-cross:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm pkgconf zstd libarchive-tools curl
+          # Ubuntu names its LLVM tools by version; the unversioned names live in the version's own folder.
+          echo "$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1)" >> "$GITHUB_PATH"
+      - name: Toolchain and sysroot cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/fb-wincross/xwin
+            ~/.local/share/fb-wincross/dl
+          key: fb-wincross-${{ hashFiles('winpack/bootstrap-lock.txt') }}
+      - name: Cross environment
+        run: winpack/cross/setup.sh
+      - name: Windows build, every target
+        run: |
+          . winpack/cross/env.sh
+          export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -D warnings"
+          cargo build --target x86_64-pc-windows-msvc --release
+          cargo build --target x86_64-pc-windows-msvc --all-targets

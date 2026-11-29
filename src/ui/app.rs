@@ -156,17 +156,31 @@ impl AppCtx {
     }
 }
 
-/// Locations to open, network addresses to mount first (`smb://…`), `--daemon`, `--quit`.
-fn parse_args(args: &[std::ffi::OsString], cwd: Option<PathBuf>) -> (Vec<Location>, Vec<String>, bool, bool) {
+/// What a command line asks for.
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    locations: Vec<Location>,
+    /// Network addresses to mount first (`smb://…`).
+    remote: Vec<String>,
+    daemon: bool,
+    quit: bool,
+    /// Bring back the windows and jobs of the copies an update closed (README: *Updating*).
+    resume: bool,
+}
+
+/// Locations to open, network addresses to mount first, `--daemon`, `--quit`, `--resume`.
+fn parse_args(args: &[std::ffi::OsString], cwd: Option<PathBuf>) -> Args {
     let mut locations = Vec::new();
     let mut remote = Vec::new();
     let mut daemon = false;
     let mut quit = false;
+    let mut resume = false;
     for a in args.iter().skip(1) {
         let s = a.to_string_lossy();
         match s.as_ref() {
             "--daemon" | "-d" => daemon = true,
             "--quit" | "-q" => quit = true,
+            "--resume" => resume = true,
             _ if s.starts_with('-') => {}
             _ if super::util::is_remote_uri(&s) => remote.push(s.to_string()),
             _ => {
@@ -188,7 +202,7 @@ fn parse_args(args: &[std::ffi::OsString], cwd: Option<PathBuf>) -> (Vec<Locatio
             }
         }
     }
-    (locations, remote, daemon, quit)
+    Args { locations, remote, daemon, quit, resume }
 }
 
 pub fn run() -> glib::ExitCode {
@@ -253,8 +267,14 @@ pub fn run() -> glib::ExitCode {
     let c = ctx.clone();
     app.connect_command_line(move |_app, cmdline| {
         let Some(actx) = c.borrow().clone() else { return glib::ExitCode::FAILURE };
-        let (locations, remote, daemon, quit) = parse_args(&cmdline.arguments(), cmdline.cwd());
+        let Args { locations, remote, daemon, quit, resume } = parse_args(&cmdline.arguments(), cmdline.cwd());
         if quit {
+            // Asked by another start (an update, `failbrauwser --quit`): what this copy shows is
+            // written down for the start that resumes it, and the jobs it runs keep their
+            // journals. A start that only came up to pass the ask on has nothing to write.
+            if cmdline.is_remote() {
+                super::resume::write_record(&actx);
+            }
             actx.save_settings_now();
             actx.app.quit();
             return glib::ExitCode::SUCCESS;
@@ -267,10 +287,21 @@ pub fn run() -> glib::ExitCode {
             }
             return glib::ExitCode::SUCCESS;
         }
+        let selftest = super::selftest::script_path().is_some();
+        if resume && !selftest {
+            super::resume::resume(&actx, locations);
+            return glib::ExitCode::SUCCESS;
+        }
         // Network addresses are mounted once the window is there (it may ask for a password):
         // the first one takes the window's only tab when nothing else was asked for.
         let new_tabs = !locations.is_empty();
         let w = actx.open_window(locations);
+        if !selftest {
+            // A plain start resumes nothing (README: Updating): what earlier runs left is
+            // cleared or, for their jobs, offered.
+            super::resume::clear_leftover_records();
+            super::resume::offer_leftover_jobs(&w);
+        }
         for (i, uri) in remote.iter().enumerate() {
             super::shares::open_remote(&w, uri, new_tabs || i > 0);
         }
@@ -302,10 +333,12 @@ mod tests {
         std::fs::create_dir(dir.path().join("x")).unwrap();
         std::fs::write(dir.path().join("f.txt"), "").unwrap();
         let args: Vec<std::ffi::OsString> = ["failbrauwser", "--daemon", "x", "f.txt", "smb://192.168.1.198/GamingCrypt-Drive"].iter().map(Into::into).collect();
-        let (locs, remote, daemon, quit) = parse_args(&args, Some(dir.path().to_path_buf()));
-        assert_eq!(remote, ["smb://192.168.1.198/GamingCrypt-Drive"]);
-        assert!(daemon);
-        assert!(!quit);
-        assert_eq!(locs, vec![Location::Dir(dir.path().join("x")), Location::Dir(dir.path().to_path_buf())]);
+        let a = parse_args(&args, Some(dir.path().to_path_buf()));
+        assert_eq!(a.remote, ["smb://192.168.1.198/GamingCrypt-Drive"]);
+        assert!(a.daemon);
+        assert!(!a.quit && !a.resume);
+        assert_eq!(a.locations, vec![Location::Dir(dir.path().join("x")), Location::Dir(dir.path().to_path_buf())]);
+        let a = parse_args(&["failbrauwser".into(), "--resume".into()], None);
+        assert_eq!(a, Args { resume: true, ..Args::default() });
     }
 }

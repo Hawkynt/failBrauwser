@@ -8,6 +8,7 @@ use super::util;
 use super::window::Window;
 use failbrauwser::location::Location;
 use failbrauwser::ops::copy::{self, Mode};
+use failbrauwser::ops::journal::{self, Journal};
 use failbrauwser::ops::undo::{self, Step, Undoable};
 use failbrauwser::ops::{delete, names};
 use gtk::prelude::*;
@@ -15,6 +16,7 @@ use gtk::gio;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub fn install_actions(w: &Window) {
     w.add_action("copy", |w| copy_selection(w, false));
@@ -220,53 +222,84 @@ pub fn transfer(w: &Window, sources: Vec<ClipSource>, dest: Location, mode: Mode
                     _ => None,
                 })
                 .collect();
-            let verb = if mode == Mode::Move { "Moving" } else { "Copying" };
-            let title = format!("{verb} {} to “{}”", count_label(paths.len(), "item"), dest.title());
-            let opts = copy::Options { smooth_writes: w.app.settings.borrow().smooth_writes, workers: None, verify: w.app.settings.borrow().verify_copies };
-            // Smart Move (README: Links): links inside moved folders keep reaching their targets.
-            let smart = (mode == Mode::Move && w.app.settings.borrow().smart_move).then(|| super::links::SmartMove::of(w));
-            let dir = dir.clone();
-            let weak = Rc::downgrade(&w.me());
-            // Copies to the same drive wait for each other.
-            let key = failbrauwser::osprim::device_of(&dir);
-            // What went where, for Ctrl+Z.
-            let pairs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let p2 = pairs.clone();
-            w.app.jobs.start_queued(
-                w.win.upcast_ref(),
-                title,
-                key,
-                move |ctx| {
-                    let made = copy::transfer_pairs(ctx, &paths, &dir, mode, &opts)?;
-                    *p2.lock().unwrap() = made.clone();
-                    if let Some(how) = smart {
-                        for e in super::links::smart_move(&made, how) {
-                            ctx.record_error(e);
-                        }
-                    }
-                    Ok(made.into_iter().map(|(_, dst)| dst).collect())
-                },
-                move |outcome| {
-                    after();
-                    let Some(w) = weak.upgrade() else { return };
-                    // Even a cancelled copy made what it made: Ctrl+Z takes that back.
-                    let pairs = std::mem::take(&mut *pairs.lock().unwrap());
-                    let made: Vec<PathBuf> = pairs.iter().map(|(_, d)| d.clone()).filter(|d| d.symlink_metadata().is_ok()).collect();
-                    if !made.is_empty() {
-                        let (verb, step) = match mode {
-                            Mode::Move => ("Move", Step::Moved(pairs)),
-                            Mode::Copy => ("Copy", Step::Copied(made.clone())),
-                        };
-                        w.app.remember(Undoable { what: format!("{verb} {}", what(&made)), step });
-                    }
-                    if let Outcome::Done(created) = outcome {
-                        select_created(&w, &dest, created);
-                    }
-                },
-            );
+            start_local_transfer(w, paths, dir.clone(), mode, None, after);
         }
         _ => super::extensions::transfer_non_local(w, sources, dest, mode, Box::new(after)),
     }
+}
+
+/// A new journal for a copy or move of `paths` into `dir`, in the per-user state folder
+/// (README: *Resuming an interrupted operation*). A job whose journal cannot be written runs
+/// all the same, only without the resume.
+fn new_journal(paths: &[PathBuf], dir: &Path, mode: Mode) -> Option<Arc<Journal>> {
+    let folder = journal::folder();
+    let made = std::fs::create_dir_all(&folder).and_then(|()| Journal::create(&journal::new_path(&folder), paths, dir, mode));
+    match made {
+        Ok(j) => Some(Arc::new(j)),
+        Err(e) => {
+            eprintln!("failbrauwser: this job keeps no journal, so it cannot be resumed after a break: {e}");
+            None
+        }
+    }
+}
+
+/// Copies or moves local files into the folder `dir` as a job of the progress window, its
+/// journal written as it goes: `resumed` is one read back from an earlier run, which the job
+/// goes on from, and none starts a fresh one. However the job ends — finished, failed or
+/// cancelled — its journal goes with it; only an instance that closes or dies mid-job leaves
+/// one behind.
+pub fn start_local_transfer(w: &Window, paths: Vec<PathBuf>, dir: PathBuf, mode: Mode, resumed: Option<Arc<Journal>>, after: impl FnOnce() + 'static) {
+    let dest = Location::Dir(dir.clone());
+    let verb = if mode == Mode::Move { "Moving" } else { "Copying" };
+    let title = format!("{verb} {} to “{}”", count_label(paths.len(), "item"), dest.title());
+    let opts = copy::Options { smooth_writes: w.app.settings.borrow().smooth_writes, workers: None, verify: w.app.settings.borrow().verify_copies };
+    // Smart Move (README: Links): links inside moved folders keep reaching their targets.
+    let smart = (mode == Mode::Move && w.app.settings.borrow().smart_move).then(|| super::links::SmartMove::of(w));
+    let journal = resumed.or_else(|| new_journal(&paths, &dir, mode));
+    let j2 = journal.clone();
+    let weak = Rc::downgrade(&w.me());
+    // Copies to the same drive wait for each other.
+    let key = failbrauwser::osprim::device_of(&dir);
+    // What went where, for Ctrl+Z.
+    let pairs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let p2 = pairs.clone();
+    w.app.jobs.start_queued(
+        w.win.upcast_ref(),
+        title,
+        key,
+        move |ctx| {
+            let made = copy::transfer_journaled(ctx, &paths, &dir, mode, &opts, j2.as_deref())?;
+            *p2.lock().unwrap() = made.clone();
+            if let Some(how) = smart {
+                for e in super::links::smart_move(&made, how) {
+                    ctx.record_error(e);
+                }
+            }
+            Ok(made.into_iter().map(|(_, dst)| dst).collect())
+        },
+        move |outcome| {
+            if let Some(j) = &journal {
+                if let Err(e) = j.delete() {
+                    eprintln!("failbrauwser: cannot remove the journal {}: {e}", j.path().display());
+                }
+            }
+            after();
+            let Some(w) = weak.upgrade() else { return };
+            // Even a cancelled copy made what it made: Ctrl+Z takes that back.
+            let pairs = std::mem::take(&mut *pairs.lock().unwrap());
+            let made: Vec<PathBuf> = pairs.iter().map(|(_, d)| d.clone()).filter(|d| d.symlink_metadata().is_ok()).collect();
+            if !made.is_empty() {
+                let (verb, step) = match mode {
+                    Mode::Move => ("Move", Step::Moved(pairs)),
+                    Mode::Copy => ("Copy", Step::Copied(made.clone())),
+                };
+                w.app.remember(Undoable { what: format!("{verb} {}", what(&made)), step });
+            }
+            if let Outcome::Done(created) = outcome {
+                select_created(&w, &dest, created);
+            }
+        },
+    );
 }
 
 /// Selects newly created items in the tabs showing their folder, once they appear.

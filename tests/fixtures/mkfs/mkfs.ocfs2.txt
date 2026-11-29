@@ -1,0 +1,8 @@
+mkfs.ocfs2: unrecognized option '--help'
+usage: mkfs.ocfs2 [-b block-size] [-C cluster-size] [-J journal-options]
+		[-L volume-label] [-M mount-type] [-N number-of-node-slots]
+		[-T filesystem-type] [-U uuid][-HFnqvV] [--dry-run]
+		[--fs-feature-level=[default|max-compat|max-features]] 
+		[--fs-features=[[no]sparse,...]] [--global-heartbeat]
+		[--cluster-stack=stackname] [--cluster-name=clustername]
+		[--no-backup-super] device [blocks-count]

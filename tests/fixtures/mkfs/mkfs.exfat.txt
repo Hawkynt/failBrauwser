@@ -1,0 +1,22 @@
+Usage: mkfs.exfat
+	-L | --volume-label=label                 Set volume label
+	-U | --volume-guid=guid                   Set volume GUID
+	-i | --volume-serial=serial               Set volume serial
+	     --disk-guid=guid                     Set disk GUID (if GPT)
+	     --part-guid=guid                     Set partition GUID (if GPT)
+	-s | --sector-size=size[K]                Specify sector size
+	-c | --cluster-size=size[K|M]             Specify cluster size
+	-b | --boundary-align=size[K|M]           Specify boundary alignment
+	     --pack-bitmap                        Move bitmap into FAT segment
+	     --upcase=file                        Specify up-case table binary file
+	     --bootcode-msg=message               Specify custom message in MBR
+	                                          bootstrap code
+	-P | --partition-table=auto|none|mbr|gpt  Specify partition table
+	-f | --full-format                        Full format
+	-F | --force                              Overwrite existing filesystem
+	-C | --check-written                      Verify written data by read-back
+	-K | --no-discard                         Do not discard blocks
+	-V | --version                            Show version
+	-q | --quiet                              Print only errors
+	-v | --verbose                            Print debug
+	-h | --help                               Show help

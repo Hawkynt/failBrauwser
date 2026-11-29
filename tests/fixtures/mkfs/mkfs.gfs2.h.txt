@@ -1,0 +1,21 @@
+Usage:
+mkfs.gfs2 [options] <device> [size]
+
+Create a gfs2 file system on a device. If a size, in blocks, is not specified, the whole device will be used.
+
+Options:
+ -b <size>                 File system block size, in bytes
+ -c <size>                 Size of quota change file, in megabytes
+ -D                        Enable debugging code
+ -h                        Display this help, then exit
+ -J <size>                 Size of journals, in megabytes
+ -j <number>               Number of journals
+ -K                        Don't try to discard unused blocks
+ -O                        Don't ask for confirmation
+ -o <key>[=<value>][,...]  Specify extended options. See '-o help'.
+ -p <name>                 Name of the locking protocol
+ -q                        Don't print anything
+ -r <size>                 Size of resource groups, in megabytes
+ -t <name>                 Name of the lock table
+ -U <UUID>                 The UUID of the file system
+ -V                        Display program version information, then exit

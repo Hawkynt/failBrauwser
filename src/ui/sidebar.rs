@@ -66,6 +66,16 @@ pub struct Sidebar {
     root: RefCell<Option<PathBuf>>,
     /// Ignore selection changes we cause ourselves while revealing the current folder.
     syncing: std::cell::Cell<bool>,
+    /// The reading of each folder's subfolders that is still filling its node, by the folder: a
+    /// newer reading of the same folder takes over and runs what the older one was to run after.
+    loads: RefCell<std::collections::HashMap<String, Load>>,
+    load_tickets: std::cell::Cell<u64>,
+}
+
+/// A reading of a node's subfolders that is still filling it, and what runs once it is filled.
+struct Load {
+    ticket: u64,
+    then: Vec<Box<dyn FnOnce(&Sidebar)>>,
 }
 
 thread_local! {
@@ -193,7 +203,7 @@ fn add_dirs(dirs: Vec<PathBuf>, at: usize) -> bool {
 fn drive_row(v: &Volume, usage: Option<&Usage>) -> gtk::ListBoxRow {
     let row = gtk::ListBoxRow::new();
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    let image = gtk::Image::from_gicon(&themed(&v.icon_names()), gtk::IconSize::LargeToolbar);
+    let image = super::icons::volume_image(v, gtk::IconSize::LargeToolbar);
     image.style_context().add_class("sidebar-icon");
     image.set_valign(gtk::Align::Center);
     let lines = gtk::Box::new(gtk::Orientation::Vertical, 1);
@@ -356,6 +366,8 @@ pub fn attach(w: &Rc<Window>) {
         window: Rc::downgrade(w),
         root: RefCell::new(None),
         syncing: std::cell::Cell::new(false),
+        loads: RefCell::new(std::collections::HashMap::new()),
+        load_tickets: std::cell::Cell::new(0),
     });
     sb.connect();
     SIDEBARS.with(|s| s.borrow_mut().push((Rc::downgrade(w), sb.clone())));
@@ -1347,38 +1359,92 @@ impl Sidebar {
     /// Reads the subfolders of a node (once), then continues with `then`.
     fn load_children(&self, iter: &gtk::TreeIter, then: Option<Box<dyn FnOnce(&Sidebar)>>) {
         let loaded: bool = self.store.value(iter, T_LOADED as i32).get().unwrap_or(false);
+        let path: String = self.store.value(iter, T_PATH as i32).get().unwrap_or_default();
         if loaded {
+            // Still being filled: what comes next waits until every subfolder is there.
+            if let Some(load) = self.loads.borrow_mut().get_mut(&path) {
+                load.then.extend(then);
+                return;
+            }
             if let Some(f) = then {
                 f(self);
             }
             return;
         }
         self.store.set_value(iter, T_LOADED, &true.to_value());
-        let path: String = self.store.value(iter, T_PATH as i32).get().unwrap_or_default();
         let show_hidden = self.window.upgrade().is_some_and(|w| w.app.settings.borrow().show_hidden);
         let Some(tree_path) = self.store.path(iter) else { return };
         let row = gtk::TreeRowReference::new(&self.store, &tree_path);
         let me = SIDEBARS.with(|s| s.borrow().iter().find(|(_, sb)| std::ptr::eq(&**sb, self)).map(|(_, sb)| Rc::downgrade(sb)));
         let Some(me) = me else { return };
+        // A reading of this folder still filling its node stops; what it was to run waits for this one.
+        let ticket = self.load_tickets.get() + 1;
+        self.load_tickets.set(ticket);
+        {
+            let mut loads = self.loads.borrow_mut();
+            let load = loads.entry(path.clone()).or_insert_with(|| Load { ticket, then: Vec::new() });
+            load.ticket = ticket;
+            load.then.extend(then);
+        }
         glib::spawn_future_local(async move {
+            const SLICE: std::time::Duration = std::time::Duration::from_millis(10);
+            let key = path.clone();
             let dirs = gio::spawn_blocking(move || subfolders(Path::new(&path), show_hidden)).await.unwrap_or_default();
+            let current = |sb: &Sidebar| sb.loads.borrow().get(&key).is_some_and(|l| l.ticket == ticket);
             let Some(sb) = me.upgrade() else { return };
-            let Some(iter) = row.and_then(|r| r.path()).and_then(|p| sb.store.iter(&p)) else { return };
+            if !current(&sb) {
+                return;
+            }
+            let node = |sb: &Sidebar| row.as_ref().and_then(|r| r.path()).and_then(|p| sb.store.iter(&p));
+            let Some(iter) = node(&sb) else {
+                sb.loads.borrow_mut().remove(&key);
+                return;
+            };
             // Add the real subfolders first, then drop the placeholder: a row that is left
             // without children for a moment gets collapsed by GTK, which made the first
             // click on an expander look like it did nothing.
             let old = util::child_iters(&sb.store, Some(&iter));
-            for d in dirs {
-                let icon = super::util::icon_for_entry(&d.entry);
-                let child = sb.store.insert_with_values(Some(&iter), None, &[(T_ICON, &icon), (T_NAME, &d.name), (T_PATH, &d.entry.path.to_string_lossy().to_string()), (T_LOADED, &!d.has_children)]);
-                if d.has_children {
-                    sb.add_placeholder(&child);
+            // Each goes in near the front, the last first (an append walks every child already
+            // there), and a big folder comes in slices of a few milliseconds, so that the window
+            // draws and takes clicks meanwhile: 20 000 subfolders held it for seconds in one go.
+            // Behind a lone placeholder: the tree view takes a row away that stands behind 20 000
+            // others for a second.
+            let at = if old.len() == 1 { 1 } else { 0 };
+            let mut rest = dirs.into_iter().rev();
+            let mut iter = iter;
+            loop {
+                let began = std::time::Instant::now();
+                let mut done = true;
+                for d in rest.by_ref() {
+                    let icon = super::util::icon_for_entry(&d.entry);
+                    let child = sb.store.insert_with_values(Some(&iter), Some(at), &[(T_ICON, &icon), (T_NAME, &d.name), (T_PATH, &d.entry.path.to_string_lossy().to_string()), (T_LOADED, &!d.has_children)]);
+                    if d.has_children {
+                        sb.add_placeholder(&child);
+                    }
+                    if began.elapsed() >= SLICE {
+                        done = false;
+                        break;
+                    }
                 }
+                if done {
+                    break;
+                }
+                glib::timeout_future_with_priority(glib::Priority::DEFAULT_IDLE, std::time::Duration::ZERO).await;
+                if !current(&sb) {
+                    // A newer reading took the node over: it takes away what this one put in too.
+                    return;
+                }
+                let Some(again) = node(&sb) else {
+                    sb.loads.borrow_mut().remove(&key);
+                    return;
+                };
+                iter = again;
             }
             for c in old {
                 sb.store.remove(&c);
             }
-            if let Some(f) = then {
+            let then = sb.loads.borrow_mut().remove(&key).map(|l| l.then).unwrap_or_default();
+            for f in then {
                 f(&sb);
             }
         });

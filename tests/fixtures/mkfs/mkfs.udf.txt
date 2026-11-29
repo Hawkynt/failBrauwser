@@ -1,0 +1,40 @@
+mkudffs from udftools 2.3
+Usage:
+	mkudffs [options] device [blocks-count]
+Options:
+	--help, -h         Display this help
+	--label=, -l       UDF label, synonym for both --lvid and --vid (default: LinuxUDF)
+	--uuid=, -u        UDF uuid, first 16 characters of Volume set identifier (default: random)
+	--blocksize=, -b   Size of blocks in bytes (512, 1024, 2048, 4096, 8192, 16384, 32768; default: detect)
+	--media-type=, -m  Media type (hd, dvd, dvdram, dvdrw, dvdr, worm, mo, cdrw, cdr, cd, bdr; default: detect)
+	--udfrev=, -r      UDF revision (1.01, 1.02, 1.50, 2.00, 2.01, 2.50, 2.60; default: 2.01)
+	--no-write, -n     Not really, do not write to device, just simulate
+	--new-file         Create new image file, fail if already exists
+	--lvid=            Logical Volume Identifier (default: LinuxUDF)
+	--vid=             Volume Identifier (default: LinuxUDF)
+	--vsid=            17.-127. character of Volume Set Identifier (default: LinuxUDF)
+	--fsid=            File Set Identifier (default: LinuxUDF)
+	--fullvsid=        Full Volume Set Identifier, overwrite --uuid and --vsid
+	--owner=           Owner name, person creating the medium or filesystem (default: empty)
+	--organization=    Organization name responsible for creating the medium or filesystem (default: empty)
+	--contact=         Contact information for the medium or filesystem (default: empty)
+	--uid=             Uid of the root directory (default: 0)
+	--gid=             Gid of the root directory (default: 0)
+	--mode=            Permissions (octal mode bits) of the root directory (default: 0755)
+	--read-only        Set UDF disk to read-only mode
+	--bootarea=        UDF boot area (preserve, erase, mbr; default: based on media type)
+	--strategy=        Allocation strategy to use (4, 4096; default: based on media type)
+	--spartable        Use Sparing Table (default: based on media type) and set its count (1 - 4; default: 2)
+	--sparspace=       Number of entries in Sparing Table (default: 1024, but based on media type)
+	--packetlen=       Packet length in number of blocks used for alignment (default: based on media type)
+	--vat              Use Virtual Allocation Table (default: based on media type)
+	--startblock=      Block location where the UDF filesystem starts (default: 0)
+	--minblocks=       Minimal number of blocks to write on disc with VAT (default: based on media type)
+	--closed           Close disc with Virtual Allocation Table (default: do not close)
+	--space=           Space (freedbitmap, freedtable, unallocbitmap, unalloctable; default: unallocbitmap)
+	--ad=              Allocation descriptor (inicb, short, long; default: inicb)
+	--noefe            Don't Use Extended File Entries (default: use for UDF revision >= 2.00)
+	--locale           String options are encoded according to current locale (default)
+	--u8               String options are encoded in Latin1
+	--u16              String options are encoded in UTF-16BE
+	--utf8             String options are encoded in UTF-8

@@ -7,10 +7,10 @@ expect-no-side-drive-at /boot/efi
 # A click opens the storage; its row is marked while it is shown.
 side-drive-click Pixel 7 : SD card
 wait-location $T/phone/SD card
-expect-side-drive-marked Pixel 7 : SD card
+wait-side-drive-marked Pixel 7 : SD card
 expect-crumbs Pixel 7 > SD card
 open $T/elsewhere
-expect-side-drive-marked
+wait-side-drive-marked
 # Right-click: open in a new tab; eject moves both tabs away and the phone stays, closed.
 side-drive-click Pixel 7 : SD card
 wait-location $T/phone/SD card

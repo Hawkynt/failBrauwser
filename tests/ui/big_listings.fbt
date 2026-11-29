@@ -8,6 +8,15 @@ wait-count 15000
 # the suite runs it back to back — the twin budget holds what was measured here.
 !unix expect-max-stall 1500
 !win expect-max-stall 3000
+# A folder of folders, like /tmp: every one is marked for its size and answered as its size is counted, and
+# the rows come in slices. With the hidden icon view following the model, 36 000 of them held the window
+# for 20 s.
+open $T/dirs
+wait-count 20000
+sleep 1500
+!unix expect-max-stall 1500
+!win expect-max-stall 3000
+open $T
 action win.view-mode icons
 open $T/tree
 status-button subfolders

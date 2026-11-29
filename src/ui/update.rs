@@ -26,6 +26,9 @@ pub struct Updater {
     /// Where it is installed, if this copy can update itself.
     prefix: Option<PathBuf>,
     running: RefCell<Option<std::process::Child>>,
+    /// The copy this window updates: on Windows it closes itself once the files are swapped.
+    #[cfg(windows)]
+    app: Weak<super::app::AppCtx>,
     weak: RefCell<Weak<Updater>>,
 }
 
@@ -137,6 +140,8 @@ pub fn show(w: &Window) {
         newest: RefCell::new(None),
         prefix: prefix.as_ref().ok().cloned(),
         running: RefCell::new(None),
+        #[cfg(windows)]
+        app: Rc::downgrade(&w.app),
         weak: RefCell::new(Weak::new()),
     });
     *u.weak.borrow_mut() = Rc::downgrade(&u);
@@ -240,6 +245,12 @@ impl Updater {
         let cache = glib::user_cache_dir();
         let script = update::script(package.as_deref(), &prefix, &opts, &cache);
         let dir = cache.join("failbrauwser");
+        // Windows has no quit to relay: this copy writes its windows down before the swap starts
+        // the new version, which waits for it to close and brings them back (README: Updating).
+        #[cfg(windows)]
+        if let Some(app) = self.app.upgrade() {
+            super::resume::write_record(&app);
+        }
         let res = (|| -> std::io::Result<std::process::Child> {
             std::fs::create_dir_all(&dir)?;
             // Unix needs a detached session: the script lives on when the new version
@@ -295,6 +306,18 @@ impl Updater {
             let finished = me.running.borrow_mut().as_mut().and_then(|c| c.try_wait().ok().flatten());
             let Some(exit) = finished else { return glib::ControlFlow::Continue };
             me.running.borrow_mut().take();
+            // Swapped: the new version has started and waits for this copy. It writes its windows
+            // down once more as they stand now and closes; its running jobs keep their journals.
+            #[cfg(windows)]
+            match me.app.upgrade() {
+                Some(app) if exit.success() && progress.done => {
+                    super::resume::write_record(&app);
+                    app.save_settings_now();
+                    app.app.quit();
+                    return glib::ControlFlow::Break;
+                }
+                _ => super::resume::drop_record(),
+            }
             if exit.success() && progress.done {
                 me.bar.set_fraction(1.0);
                 me.bar.set_text(Some("Done"));

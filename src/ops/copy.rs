@@ -13,6 +13,7 @@
 use super::device::{DeviceClass, classify};
 use super::fastcopy::{self, copy_contents, is_cancelled_error};
 use super::job::{Answer, JobCtx, Phase, Question};
+use super::journal::{Journal, Stamp};
 use super::names::free_name;
 use crate::osprim;
 use std::ffi::OsStr;
@@ -183,7 +184,9 @@ enum Resolve {
     Skip,
 }
 
-fn resolve_conflict(ctx: &JobCtx, src: &Path, src_meta: &fs::Metadata, dst: &Path) -> io::Result<Resolve> {
+/// A journaled job asks each conflict once: the answer goes into the journal, and a resumed
+/// job takes the answer it finds there instead of asking again.
+fn resolve_conflict(ctx: &JobCtx, src: &Path, src_meta: &fs::Metadata, dst: &Path, journal: Option<&Journal>) -> io::Result<Resolve> {
     let dst_meta = match fs::symlink_metadata(dst) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Resolve::Into(dst.to_path_buf())),
@@ -201,7 +204,17 @@ fn resolve_conflict(ctx: &JobCtx, src: &Path, src_meta: &fs::Metadata, dst: &Pat
         dst_mtime: osprim::times(&dst_meta).1.0,
         dst_is_dir: dst_meta.is_dir(),
     };
-    match ctx.ask(q) {
+    let answer = match journal.and_then(|j| j.decided(dst)) {
+        Some(a) => a,
+        None => {
+            let a = ctx.ask(q);
+            if let Some(j) = journal {
+                j.append_decide(src, dst, a);
+            }
+            a
+        }
+    };
+    match answer {
         Answer::Replace if src_meta.is_file() && dst_meta.is_file() => Ok(Resolve::Replace(dst.to_path_buf())),
         Answer::Replace => {
             remove_any(dst)?;
@@ -224,6 +237,16 @@ pub fn transfer(ctx: &JobCtx, sources: &[PathBuf], dest_dir: &Path, mode: Mode, 
 
 /// Like [`transfer`], with each top-level item it made paired with its source (for undo).
 pub fn transfer_pairs(ctx: &JobCtx, sources: &[PathBuf], dest_dir: &Path, mode: Mode, opts: &Options) -> io::Result<Vec<(PathBuf, PathBuf)>> {
+    transfer_journaled(ctx, sources, dest_dir, mode, opts, None)
+}
+
+/// Like [`transfer_pairs`], writing down every finished file and every conflict answer in
+/// `journal` as it goes (README: *Resuming an interrupted operation*). With a journal read
+/// back from an earlier run the job goes on where that one stopped: a file the journal
+/// records as finished is not copied again, a conflict it records is not asked again, a
+/// top-level item goes to the place it went to before, and the half-written file of the
+/// break is written again from its start.
+pub fn transfer_journaled(ctx: &JobCtx, sources: &[PathBuf], dest_dir: &Path, mode: Mode, opts: &Options, journal: Option<&Journal>) -> io::Result<Vec<(PathBuf, PathBuf)>> {
     ctx.set_phase(Phase::Preparing);
     // A share that stopped answering would hang the whole job (and Cancel with it).
     super::gvfs::check(dest_dir, super::gvfs::TIMEOUT)?;
@@ -246,7 +269,29 @@ pub fn transfer_pairs(ctx: &JobCtx, sources: &[PathBuf], dest_dir: &Path, mode: 
             return Err(fastcopy::cancelled());
         }
         let Some(name) = src.file_name() else { continue };
-        let Some(src_meta) = with_retry(ctx, src, || fs::symlink_metadata(src))? else { continue };
+        // Where an earlier run of this job put the item: its finished parts are kept, the
+        // rest is written into the same place.
+        let before = journal.filter(|j| j.is_resumed()).and_then(|j| j.top_destination(src)).filter(|d| fs::symlink_metadata(d).is_ok());
+        let src_meta = match (&before, fs::symlink_metadata(src)) {
+            // A move that went over whole before the break: nothing is left to do here.
+            (Some(d), Err(e)) if e.kind() == io::ErrorKind::NotFound && mode == Mode::Move => {
+                tops.push((src.clone(), d.clone()));
+                continue;
+            }
+            (_, Ok(m)) => m,
+            _ => match with_retry(ctx, src, || fs::symlink_metadata(src))? {
+                Some(m) => m,
+                None => continue,
+            },
+        };
+        if let Some(d) = before.clone().filter(|d| journal.and_then(|j| j.done_from(src)).as_ref() == Some(d)) {
+            // The item itself was finished; a move only had its source left to remove.
+            if mode == Mode::Move && !src_meta.is_dir() {
+                let _ = with_retry(ctx, src, || fs::remove_file(src))?;
+            }
+            tops.push((src.clone(), d));
+            continue;
+        }
         if src_meta.is_dir() && dest_dir.starts_with(src) {
             ctx.record_error(format!("Cannot put “{}” into itself.", src.display()));
             continue;
@@ -262,18 +307,29 @@ pub fn transfer_pairs(ctx: &JobCtx, sources: &[PathBuf], dest_dir: &Path, mode: 
         // Moves within one filesystem are a rename, whatever the size.
         if mode == Mode::Move && osprim::same_filesystem(src, dest_dir) {
             ctx.set_current(name.to_string_lossy());
-            move_by_rename(ctx, src, &src_meta, &dst)?;
+            let stamp = Stamp::of(src, &src_meta);
+            move_by_rename(ctx, src, &src_meta, &dst, journal)?;
+            if let Some(j) = journal.filter(|_| fs::symlink_metadata(src).is_err()) {
+                j.append_finished(src, &dst, Some(stamp));
+            }
             tops.push((src.clone(), dst));
             continue;
         }
 
-        let dst = match resolve_conflict(ctx, src, &src_meta, &dst)? {
-            // The file task meets the existing file again and replaces it then.
-            Resolve::Into(p) | Resolve::Replace(p) => p,
-            Resolve::Merge => dst,
-            Resolve::Skip => continue,
+        let dst = match before {
+            // The folder an earlier run of this job was filling.
+            Some(d) if src_meta.is_dir() => d,
+            _ => match resolve_conflict(ctx, src, &src_meta, &dst, journal)? {
+                // The file task meets the existing file again and replaces it then.
+                Resolve::Into(p) | Resolve::Replace(p) => p,
+                Resolve::Merge => dst,
+                Resolve::Skip => continue,
+            },
         };
         ctx.set_current(format!("Preparing {}", name.to_string_lossy()));
+        if let Some(j) = journal {
+            j.append_top(src, &dst);
+        }
         plan_tree(ctx, src, &src_meta, &dst, mode, &mut plan)?;
         tops.push((src.clone(), dst));
     }
@@ -311,7 +367,7 @@ pub fn transfer_pairs(ctx: &JobCtx, sources: &[PathBuf], dest_dir: &Path, mode: 
         // serialized by the filesystem, different folders proceed in parallel.
         interleave_by_folder(&mut plan.files);
     }
-    copy_files(ctx, &plan.files, mode, throttle, workers, opts.verify, via_gio)?;
+    copy_files(ctx, &plan.files, mode, throttle, workers, opts.verify, via_gio, journal)?;
 
     for (src, target, dst) in &plan.links {
         if ctx.is_cancelled() {
@@ -360,7 +416,7 @@ pub fn transfer_pairs(ctx: &JobCtx, sources: &[PathBuf], dest_dir: &Path, mode: 
 }
 
 /// Moves within one filesystem: rename, merging into existing folders entry by entry.
-fn move_by_rename(ctx: &JobCtx, src: &Path, src_meta: &fs::Metadata, dst: &Path) -> io::Result<()> {
+fn move_by_rename(ctx: &JobCtx, src: &Path, src_meta: &fs::Metadata, dst: &Path, journal: Option<&Journal>) -> io::Result<()> {
     match rename_noreplace(src, dst) {
         Ok(()) => {
             ctx.files_done.fetch_add(1, Ordering::Relaxed);
@@ -377,7 +433,7 @@ fn move_by_rename(ctx: &JobCtx, src: &Path, src_meta: &fs::Metadata, dst: &Path)
             return with_retry(ctx, src, || Err::<(), _>(io::Error::new(e.kind(), e.to_string()))).map(|_| ());
         }
     }
-    match resolve_conflict(ctx, src, src_meta, dst)? {
+    match resolve_conflict(ctx, src, src_meta, dst, journal)? {
         Resolve::Skip => Ok(()),
         // rename(2) replaces a file atomically.
         Resolve::Into(p) | Resolve::Replace(p) => with_retry(ctx, src, || fs::rename(src, &p)).map(|_| ()),
@@ -389,7 +445,7 @@ fn move_by_rename(ctx: &JobCtx, src: &Path, src_meta: &fs::Metadata, dst: &Path)
                 }
                 let child = e.path();
                 let Ok(m) = fs::symlink_metadata(&child) else { continue };
-                move_by_rename(ctx, &child, &m, &dst.join(e.file_name()))?;
+                move_by_rename(ctx, &child, &m, &dst.join(e.file_name()), journal)?;
             }
             let _ = fs::remove_dir(src);
             Ok(())
@@ -444,7 +500,8 @@ fn interleave_by_folder(files: &mut Vec<FileTask>) {
     files.extend(keyed.into_iter().map(|(_, _, f)| f));
 }
 
-fn copy_files(ctx: &JobCtx, files: &[FileTask], mode: Mode, throttle: bool, workers: usize, verify: bool, via_gio: bool) -> io::Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn copy_files(ctx: &JobCtx, files: &[FileTask], mode: Mode, throttle: bool, workers: usize, verify: bool, via_gio: bool, journal: Option<&Journal>) -> io::Result<()> {
     let next = AtomicUsize::new(0);
     let failure: Mutex<Option<io::Error>> = Mutex::new(None);
     let workers = workers.min(files.len()).max(1);
@@ -460,7 +517,7 @@ fn copy_files(ctx: &JobCtx, files: &[FileTask], mode: Mode, throttle: bool, work
                         break;
                     }
                     ctx.set_current(task.src.file_name().unwrap_or_default().to_string_lossy());
-                    match copy_one(ctx, task, mode, throttle, verify, via_gio, &mut buf) {
+                    match copy_one(ctx, task, mode, throttle, verify, via_gio, journal, &mut buf) {
                         Ok(()) => {
                             ctx.files_done.fetch_add(1, Ordering::Relaxed);
                         }
@@ -486,8 +543,52 @@ fn copy_files(ctx: &JobCtx, files: &[FileTask], mode: Mode, throttle: bool, work
     Ok(())
 }
 
+/// The name of its own beside `target` that a file is written under until its last byte
+/// is there (README: *Resuming an interrupted operation*): `.name.fbpart`. One that a resumed
+/// job finds there is the half file of the break and goes; any other run leaves a stranger's
+/// file alone and takes a free name.
+fn part_name(target: &Path, resumed: bool) -> PathBuf {
+    let parent = target.parent().unwrap_or(Path::new("/")).to_path_buf();
+    let mut tmp = std::ffi::OsString::from(".");
+    tmp.push(target.file_name().unwrap_or_default());
+    tmp.push(".fbpart");
+    let at = parent.join(&tmp);
+    if fs::symlink_metadata(&at).is_err() || (resumed && fs::remove_file(&at).is_ok()) {
+        return at;
+    }
+    parent.join(free_name(&parent, &tmp, None))
+}
+
+/// Puts a finished part where it belongs: over the file it replaces, or onto a name that must
+/// still be free — something that appeared there meanwhile is never overwritten.
+fn put_in_place(part: &Path, target: &Path, replace: bool) -> io::Result<()> {
+    if replace {
+        return fs::rename(part, target);
+    }
+    match rename_noreplace(part, target) {
+        Err(e) if osprim::is_rename_flag_unsupported(&e) => {
+            if fs::symlink_metadata(target).is_ok() {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "something else was put there meanwhile"));
+            }
+            fs::rename(part, target)
+        }
+        r => r,
+    }
+}
+
 /// Copies one file. Errors the user chose to skip return `Ok`.
-fn copy_one(ctx: &JobCtx, t: &FileTask, mode: Mode, throttle: bool, verify: bool, via_gio: bool, buf: &mut Vec<u8>) -> io::Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn copy_one(ctx: &JobCtx, t: &FileTask, mode: Mode, throttle: bool, verify: bool, via_gio: bool, journal: Option<&Journal>, buf: &mut Vec<u8>) -> io::Result<()> {
+    // Finished before the break: its bytes count as done, a move only removes its source.
+    if let Some(j) = journal.filter(|j| j.is_resumed()) {
+        if j.done_from(&t.src).is_some_and(|d| fs::symlink_metadata(d).is_ok()) {
+            if mode == Mode::Move {
+                let _ = with_retry(ctx, &t.src, || fs::remove_file(&t.src))?;
+            }
+            ctx.add_bytes(if verify { t.size * 2 } else { t.size });
+            return Ok(());
+        }
+    }
     let src_meta = match fs::symlink_metadata(&t.src) {
         Ok(m) => m,
         Err(e) => {
@@ -495,22 +596,16 @@ fn copy_one(ctx: &JobCtx, t: &FileTask, mode: Mode, throttle: bool, verify: bool
             return Ok(());
         }
     };
-    let (dst, replace) = match resolve_conflict(ctx, &t.src, &src_meta, &t.dst)? {
-        Resolve::Into(p) => (p, None),
-        Resolve::Replace(p) => {
-            // Write next to it under a temporary name; rename over it when complete.
-            let parent = p.parent().unwrap_or(Path::new("/")).to_path_buf();
-            let mut tmp = std::ffi::OsString::from(".");
-            tmp.push(p.file_name().unwrap_or_default());
-            tmp.push(".fbpart");
-            let tmp = if fs::symlink_metadata(parent.join(&tmp)).is_ok() { parent.join(free_name(&parent, &tmp, None)) } else { parent.join(tmp) };
-            (tmp, Some(p))
-        }
+    let (target, replace) = match resolve_conflict(ctx, &t.src, &src_meta, &t.dst, journal)? {
+        Resolve::Into(p) => (p, false),
+        Resolve::Replace(p) => (p, true),
         Resolve::Merge | Resolve::Skip => {
             ctx.add_bytes(t.size);
             return Ok(());
         }
     };
+    // Written beside the target under a name of its own, renamed into place once complete.
+    let dst = part_name(&target, journal.is_some_and(Journal::is_resumed));
     let done = with_retry(ctx, &t.src, || {
         let mut counted = 0;
         let mut r = if via_gio { write_file_gio(ctx, t, &dst, &mut counted) } else { write_file(ctx, t, &dst, throttle, buf, &mut counted) };
@@ -530,12 +625,13 @@ fn copy_one(ctx: &JobCtx, t: &FileTask, mode: Mode, throttle: bool, verify: bool
         ctx.add_bytes(t.size);
         return Ok(());
     }
-    if let Some(target) = replace {
-        if let Err(e) = fs::rename(&dst, &target) {
-            let _ = fs::remove_file(&dst);
-            ctx.record_error(format!("{}: {}", target.display(), e));
-            return Ok(());
-        }
+    if let Err(e) = put_in_place(&dst, &target, replace) {
+        let _ = fs::remove_file(&dst);
+        ctx.record_error(format!("{}: {}", target.display(), e));
+        return Ok(());
+    }
+    if let Some(j) = journal {
+        j.append_finished(&t.src, &target, Some(Stamp { dir: false, size: t.size, mtime: t.mtime, id: t.ino }));
     }
     if mode == Mode::Move {
         let _ = with_retry(ctx, &t.src, || fs::remove_file(&t.src))?;
