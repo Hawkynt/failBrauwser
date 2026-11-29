@@ -86,12 +86,31 @@ struct State {
     reaper_running: bool,
 }
 
+/// An opened drive a helper answers for instead of a file (README: *Drives this computer cannot
+/// mount*): the window opened it, and the helper reads and writes only through this open file,
+/// never by opening `path` itself.
+#[derive(Debug)]
+pub struct DeviceFile {
+    /// The name requests use for it (`/dev/sdb1`, `\\.\E:`).
+    pub path: PathBuf,
+    pub file: std::fs::File,
+    /// Its size in bytes (a block device's metadata says 0).
+    pub size: u64,
+    pub writable: bool,
+}
+
+/// The descriptor the helper finds an opened drive on.
+#[cfg(unix)]
+pub const DEVICE_FD: i32 = 3;
+
 /// A handle to the helper. Cheap to clone; all clones share one process.
 #[derive(Clone)]
 pub struct Helper {
     exe: PathBuf,
     shared: Arc<(Mutex<State>, Condvar)>,
     pid: Arc<AtomicU32>,
+    /// The drive this helper was started for, handed to every process it starts.
+    device: Option<Arc<DeviceFile>>,
 }
 
 impl Helper {
@@ -103,7 +122,19 @@ impl Helper {
                 Condvar::new(),
             )),
             pid: Arc::new(AtomicU32::new(0)),
+            device: None,
         }
+    }
+
+    /// A helper of its own (same program, its own process) for an opened drive: requests naming
+    /// `device.path` are answered from the open file.
+    pub fn for_device(&self, device: Arc<DeviceFile>) -> Helper {
+        Helper { device: Some(device), ..Helper::new(self.exe.clone()) }
+    }
+
+    /// The drive this helper answers for, if it was made for one.
+    pub fn device(&self) -> Option<&Arc<DeviceFile>> {
+        self.device.as_ref()
     }
 
     /// The process-wide helper, found next to the executable (see [`locate_helper`]).
@@ -224,6 +255,9 @@ impl Helper {
         command.arg("--parent").arg(std::process::id().to_string());
         #[cfg(windows)]
         crate::win::console::no_window(&mut command);
+        if let Some(device) = &self.device {
+            hand_over(&mut command, device)?;
+        }
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -270,6 +304,37 @@ impl Helper {
             })
             .expect("spawn reaper thread");
     }
+}
+
+/// Hands the opened drive to the helper about to start: as descriptor [`DEVICE_FD`], named on its
+/// command line with its path, size and whether it may be written.
+#[cfg(unix)]
+fn hand_over(command: &mut Command, device: &DeviceFile) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let fd = device.file.as_raw_fd();
+    command.arg("--device").arg(&device.path).arg(DEVICE_FD.to_string()).arg(device.size.to_string()).arg(if device.writable { "rw" } else { "r" });
+    // SAFETY: only async-signal-safe calls between fork and exec. dup2 makes a copy without
+    // close-on-exec; a file that already is descriptor 3 only loses that flag.
+    unsafe {
+        command.pre_exec(move || {
+            let ok = if fd == DEVICE_FD { libc::fcntl(fd, libc::F_SETFD, 0) } else { libc::dup2(fd, DEVICE_FD) };
+            if ok < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+        });
+    }
+    Ok(())
+}
+
+/// Hands the opened drive to the helper about to start: its handle made inheritable and named on
+/// the command line by its value, with the drive's path, size and whether it may be written.
+#[cfg(windows)]
+fn hand_over(command: &mut Command, device: &DeviceFile) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+    let raw = device.file.as_raw_handle();
+    unsafe { SetHandleInformation(HANDLE(raw), HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }.map_err(|e| ArchiveError::new("helper", format!("cannot hand the drive to the archive helper: {e}")))?;
+    command.arg("--device").arg(&device.path).arg((raw as usize).to_string()).arg(device.size.to_string()).arg(if device.writable { "rw" } else { "r" });
+    Ok(())
 }
 
 /// The helper's executable name(s) to look for.

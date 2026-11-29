@@ -380,7 +380,7 @@ pub fn outcome_path(act: &str) -> PathBuf {
 
 /// Writes the answer as a new file: never through a link and never into a file that is already there
 /// (the window takes the old one away before it starts the privileged run).
-fn write_outcome(path: &str, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_outcome(path: &str, text: &str) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -742,7 +742,7 @@ fn joined(out: &[u8], err: &[u8]) -> String {
 
 /// The act as the administrator: this program's own file started again, its answer read back from the
 /// file it was told to write, and that file left nowhere behind.
-fn elevated(act: &str, arguments: &[String]) -> Result<String, String> {
+pub(crate) fn elevated(act: &str, arguments: &[String]) -> Result<String, String> {
     let outcome = outcome_path(act);
     let _ = std::fs::remove_file(&outcome);
     let started = start_elevated(&elevated_arguments(act, &outcome, arguments));

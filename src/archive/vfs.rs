@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Identifies a version of a file: when any of these change, cached data is stale.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Stamp {
     mtime_ns: i128,
     size: u64,
@@ -22,6 +22,10 @@ struct Stamp {
 }
 
 fn stamp(p: &Path) -> Result<Stamp> {
+    // A drive's node says nothing about its contents: its listing is dropped after each edit instead.
+    if crate::blockdev::is_device_path(p) {
+        return Ok(Stamp::default());
+    }
     let m = std::fs::metadata(p).map_err(|e| ArchiveError::new("notfound", format!("{}: {e}", p.display())))?;
     let mt = osprim::times(&m).1;
     Ok(Stamp { mtime_ns: mt.0 as i128 * 1_000_000_000 + mt.1 as i128, size: m.len(), ino: osprim::identity(p, &m).id })
@@ -107,6 +111,13 @@ impl Vfs {
         &self.helper
     }
 
+    /// The helper that reads `file`: the shared one, or for a drive opened without mounting the one
+    /// that holds the open device, opening it first when needed (README: *Drives this computer cannot
+    /// mount*).
+    fn helper_for(&self, file: &Path) -> Result<Helper> {
+        if crate::blockdev::is_device_path(file) { crate::blockdev::helper(file, &self.helper) } else { Ok(self.helper.clone()) }
+    }
+
     /// A private scratch folder below the cache (removed by the caller).
     pub fn scratch_dir(&self, what: &str) -> Result<PathBuf> {
         let base = self.cache.join(what);
@@ -173,9 +184,10 @@ impl Vfs {
             std::fs::create_dir_all(&dir).map_err(io_err)?;
             // The file on disk is read as the chosen kind; deeper levels are archives found
             // inside it, which are read as themselves.
+            let helper = self.helper_for(&path)?;
             match loc.force.as_deref().filter(|_| depth == 1) {
-                Some(kind) => self.helper.extract_as(&path, Some(std::slice::from_ref(entry)), &dir, kind, pw.as_deref())?,
-                None => self.helper.extract(&path, Some(std::slice::from_ref(entry)), &dir, pw.as_deref())?,
+                Some(kind) => helper.extract_as(&path, Some(std::slice::from_ref(entry)), &dir, kind, pw.as_deref())?,
+                None => helper.extract(&path, Some(std::slice::from_ref(entry)), &dir, pw.as_deref())?,
             }
             let copy = dir.join(entry);
             if !copy.is_file() {
@@ -204,12 +216,13 @@ impl Vfs {
             }
         }
         let pw = self.password_for(loc);
+        let helper = self.helper_for(&loc.file)?;
         let listing = if !loc.nested.is_empty() {
-            self.helper.list_nested(&loc.file, Self::force(loc), &self.levels(loc), pw.as_deref())?
+            helper.list_nested(&loc.file, Self::force(loc), &self.levels(loc), pw.as_deref())?
         } else {
             match loc.force.as_deref() {
-                Some(kind) => self.helper.list_as(&loc.file, kind, pw.as_deref())?,
-                None => self.helper.list(&loc.file, pw.as_deref())?,
+                Some(kind) => helper.list_as(&loc.file, kind, pw.as_deref())?,
+                None => helper.list(&loc.file, pw.as_deref())?,
             }
         };
         let archive = Arc::new(Archive { tree: ArchiveTree::build(&listing.entries), format: listing.format, writable: listing.writable, readonly_reason: listing.readonly_reason });
@@ -232,7 +245,7 @@ impl Vfs {
             let parent_loc = ArchiveLoc { file: loc.file.clone(), nested: loc.nested[..depth - 1].to_vec(), inner: String::new(), force: None };
             let parent = self.working_copy(&parent_loc)?;
             let pw = self.password_for(&parent_loc);
-            self.helper.add(&parent, &[(child, loc.nested[depth - 1].clone())], pw.as_deref())?;
+            self.helper_for(&parent)?.add(&parent, &[(child, loc.nested[depth - 1].clone())], pw.as_deref())?;
             // Our copy is what the container now holds: no need to extract it again.
             let new_stamp = stamp(&parent)?;
             if let Some(e) = self.state.lock().unwrap().nested.get_mut(&child_key) {
@@ -247,9 +260,23 @@ impl Vfs {
         if !a.writable {
             return Err(ArchiveError::new("unsupported", a.readonly_reason.clone().unwrap_or_else(|| format!("{} archives cannot be changed.", a.format))));
         }
+        let device = crate::blockdev::is_device_path(&loc.file);
+        if device {
+            // Asked again before every edit: the system may have mounted the drive since it was listed.
+            if !loc.nested.is_empty() {
+                return Err(ArchiveError::new("unsupported", "Inside a drive opened without mounting, what is found in it opens read-only."));
+            }
+            if let Some(why) = crate::blockdev::write_refusal(&loc.file) {
+                return Err(ArchiveError::new("unsupported", why));
+            }
+        }
         let backing = self.working_copy(loc)?;
-        let done = f(&self.helper, &backing, self.password_for(loc).as_deref()).and_then(|()| self.write_back(loc));
+        let helper = self.helper_for(&backing)?;
+        let done = f(&helper, &backing, self.password_for(loc).as_deref()).and_then(|()| self.write_back(loc));
         self.drop_working_copies(loc);
+        if device {
+            self.invalidate(&loc.file);
+        }
         done
     }
 
@@ -302,12 +329,13 @@ impl Vfs {
     /// archive inside an archive where it is.
     fn extract_into(&self, loc: &ArchiveLoc, entries: Option<&[String]>, dest: &Path) -> Result<()> {
         let pw = self.password_for(loc);
+        let helper = self.helper_for(&loc.file)?;
         if !loc.nested.is_empty() {
-            return self.helper.extract_nested(&loc.file, Self::force(loc), &self.levels(loc), entries, dest, pw.as_deref());
+            return helper.extract_nested(&loc.file, Self::force(loc), &self.levels(loc), entries, dest, pw.as_deref());
         }
         match loc.force.as_deref() {
-            Some(kind) => self.helper.extract_as(&loc.file, entries, dest, kind, pw.as_deref()),
-            None => self.helper.extract(&loc.file, entries, dest, pw.as_deref()),
+            Some(kind) => helper.extract_as(&loc.file, entries, dest, kind, pw.as_deref()),
+            None => helper.extract(&loc.file, entries, dest, pw.as_deref()),
         }
     }
 

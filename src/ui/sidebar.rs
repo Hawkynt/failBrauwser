@@ -267,6 +267,7 @@ fn drive_place(v: &Volume) -> String {
         }
         None if v.is_locked() => "Encrypted — click to unlock".into(),
         None if v.lvm_closed() => "Encrypted, unlocked — click to open".into(),
+        None if failbrauwser::blockdev::opens_unmounted(v) => failbrauwser::blockdev::UNKNOWN_HINT.into(),
         None if v.mountable => "Not mounted — click to mount".into(),
         None => "Not mounted".into(),
     }
@@ -634,10 +635,16 @@ impl Sidebar {
         let vol = v.clone();
         if super::drives::no_storage(v) {
             add("_Retry", Box::new(move |_, w| super::drives::reconnect_device(w, &w.current_pane(), &vol)));
-        } else if v.mount_point().is_some() || v.is_device() || v.mountable || v.is_locked() || v.lvm_closed() {
+        } else if v.mount_point().is_some() || v.is_device() || v.mountable || v.is_locked() || v.lvm_closed() || failbrauwser::blockdev::opens_unmounted(v) {
             add("_Open", Box::new(move |sb, _| sb.open_drive(&vol, false)));
             let vol = v.clone();
             add("Open in New _Tab", Box::new(move |sb, _| sb.open_drive(&vol, true)));
+        }
+        // A volume the system could mount opens through the readers too, when asked (README: *Drives
+        // this computer cannot mount*).
+        if failbrauwser::blockdev::offered(v) && !failbrauwser::blockdev::opens_unmounted(v) {
+            let vol = v.clone();
+            add("Open _Without Mounting", Box::new(move |_, w| super::drives::open_unmounted(w, &vol, super::drives::shower(w, &w.current_pane(), false), None)));
         }
         if let Some(link) = desktoplink::for_volume(v) {
             add("Create _Link on Desktop", Box::new(move |_, w| desktoplink::create(w, std::slice::from_ref(&link))));

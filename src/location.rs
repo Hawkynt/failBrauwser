@@ -340,6 +340,10 @@ impl Location {
                     let up = entry.rfind('/').map(|i| &entry[..i]).unwrap_or("");
                     return Some(Location::Archive(outer.with_inner(up)));
                 }
+                // Up from a drive opened without mounting: the drives page, not the folder of device nodes.
+                if crate::blockdev::is_device_path(&a.file) {
+                    return Some(Location::Drives);
+                }
                 a.file.parent().map(|p| Location::Dir(p.to_path_buf()))
             }
             Location::Drives | Location::Trash => None,
@@ -428,11 +432,12 @@ impl Location {
         if path.is_dir() {
             return Some(Location::Dir(path));
         }
-        // Find the archive file the path runs through.
+        // Find the archive file the path runs through — or the drive, read without mounting it
+        // (README: *Drives this computer cannot mount*).
         let mut file = path.clone();
         let mut rest: Vec<String> = Vec::new();
         loop {
-            if file.is_file() {
+            if file.is_file() || crate::blockdev::is_device_path(&file) {
                 break;
             }
             let name = file.file_name()?.to_string_lossy().into_owned();
@@ -561,6 +566,22 @@ mod tests {
         assert_eq!(p(&nested_root), Some(Location::Archive(ArchiveLoc::root(zip.clone()).enter_nested("docs/b.7z"))));
         let uri = gtk::glib::filename_to_uri(d.join("sub"), None).unwrap();
         assert_eq!(p(&uri), Some(Location::Dir(d.join("sub"))));
+    }
+
+    /// A path through a drive's node is a folder on that drive, read without mounting it. Only a stat of
+    /// the node is needed, which any account may do: the node of the volume `/` is on. Skipped where `/`
+    /// is on no block device (a container).
+    #[cfg(unix)]
+    #[test]
+    fn a_path_through_a_drive_is_a_folder_on_it() {
+        use std::os::unix::fs::FileTypeExt;
+        let mounts = crate::drives::read_mountinfo();
+        let root = mounts.iter().find(|v| v.mount_points.iter().any(|m| m == Path::new("/"))).map(|v| PathBuf::from(&v.device));
+        let Some(node) = root.filter(|p| std::fs::metadata(p).is_ok_and(|m| m.file_type().is_block_device())) else { return };
+        let text = format!("{}/photos/2024", node.display());
+        assert_eq!(Location::parse(&text, |_| false), Some(Location::Archive(ArchiveLoc::root(node.clone()).with_inner("photos/2024"))));
+        assert_eq!(Location::parse(&node.to_string_lossy(), |_| false), Some(Location::Archive(ArchiveLoc::root(node.clone()))));
+        assert_eq!(Location::Archive(ArchiveLoc::root(node)).parent(), Some(Location::Drives), "up from the drive is the drives page");
     }
 
     #[test]

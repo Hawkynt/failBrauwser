@@ -260,6 +260,13 @@ instead (`winpack\install.ps1`).
   settled with no prompt at all. Cancelling the consent dialog is a no-op and leaves nothing running, and
   the run is started hidden, since it has nothing to show beyond the consent dialog itself. The Linux twin
   of the same acts goes through the `pkexec` helper that Backup Mode already uses (`src\links\helper.rs`).
+- **A drive opened without mounting is opened by the elevated run and read by the window.** Where this
+  instance may not open `\\.\E:` or `\\.\PhysicalDrive1` itself, the same `runas` self-call with
+  `--open-device <drive> <process id>` opens it, duplicates its handle into the window's process
+  (`DuplicateHandle`) and answers the handle's value in its `--outcome` file; the window hands that handle
+  to an archive helper of its own as an inherited handle (README: *Drives this computer cannot mount*). A
+  whole drive opens read-only, and a volume is written only while `GetVolumeInformationW` names no file
+  system on it. Written from Microsoft's documentation and not yet run on Windows.
 - **The arguments of that run travel quoted, and this machine's own parser answers them back unchanged.**
   `ShellExecuteExW` takes the whole tail of a command line as one string, so `src\win\elevate.rs` builds it
   by the rule `CommandLineToArgvW` reads. Measured 2026-11-18 in this checkout: ten arguments — a bare drive

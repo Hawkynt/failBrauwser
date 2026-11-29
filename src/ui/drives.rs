@@ -679,6 +679,7 @@ impl DrivesPage {
             _ if v.lvm_closed() => format!("Encrypted, unlocked, LVM volumes not open — {}", human_size(v.size)),
             _ if v.unlocked => format!("Encrypted, unlocked — {}", human_size(v.size)),
             _ if v.fs_type.starts_with("crypto") => format!("Encrypted, locked — {}", human_size(v.size)),
+            _ if failbrauwser::blockdev::opens_unmounted(v) => format!("Unknown file system, not mounted — {}", human_size(v.size)),
             _ => format!("Not mounted — {}", human_size(v.size)),
         };
         let info = gtk::Label::new(Some(&text));
@@ -708,6 +709,8 @@ impl DrivesPage {
             add("_Open", "Show the files on this drive", Box::new(move |p| p.open(&vol)));
         } else if v.is_device() {
             add("_Open", "Connect and show the files on this device", Box::new(move |p| p.open(&vol)));
+        } else if failbrauwser::blockdev::opens_unmounted(v) {
+            add("_Open", "Show the files on this drive through failBrauwser's own file system readers, without mounting it", Box::new(move |p| p.open(&vol)));
         } else if v.mountable && !v.block_object.is_empty() {
             add("_Mount", "Mount and open this drive", Box::new(move |p| p.open(&vol)));
         } else if v.is_locked() {
@@ -770,12 +773,20 @@ impl DrivesPage {
             add("_Retry", Box::new(move |p| p.reconnect(&vol)));
         } else if v.mount_point().is_some() || v.is_device() {
             add("_Open", Box::new(move |p| p.open(&vol)));
+        } else if failbrauwser::blockdev::opens_unmounted(&v) {
+            add("_Open", Box::new(move |p| p.open(&vol)));
         } else if v.mountable {
             add("_Mount", Box::new(move |p| p.open(&vol)));
         } else if v.is_locked() {
             add("_Unlock", Box::new(move |p| p.open(&vol)));
         } else if v.lvm_closed() {
             add("_Open", Box::new(move |p| p.open(&vol)));
+        }
+        // A volume the system could mount opens through the readers too, when asked (README: *Drives
+        // this computer cannot mount*).
+        if failbrauwser::blockdev::offered(&v) && !failbrauwser::blockdev::opens_unmounted(&v) {
+            let vol = v.clone();
+            add("Open _Without Mounting", Box::new(move |p| p.open_unmounted(&vol)));
         }
         if can_unmount(&v) {
             let vol = v.clone();
@@ -840,6 +851,12 @@ impl DrivesPage {
     fn open(&self, v: &Volume) {
         if let Some((w, p)) = self.context() {
             open_volume(&w, &p, v, false);
+        }
+    }
+
+    fn open_unmounted(&self, v: &Volume) {
+        if let Some((w, p)) = self.context() {
+            open_unmounted(&w, v, shower(&w, &p, false), None);
         }
     }
 
@@ -1385,6 +1402,12 @@ pub fn open_volume(w: &Rc<Window>, pane: &Rc<Pane>, v: &Volume, new_tab: bool) {
         open_device(w, v, show);
         return;
     }
+    // Nothing the system could mount is known on it: the readers open it (README: *Drives this
+    // computer cannot mount*).
+    if failbrauwser::blockdev::opens_unmounted(v) {
+        open_unmounted(w, v, show, None);
+        return;
+    }
     if let Some(m) = v.mount_point() {
         show(Location::Dir(m.clone()));
         return;
@@ -1417,13 +1440,53 @@ pub fn open_volume(w: &Rc<Window>, pane: &Rc<Pane>, v: &Volume, new_tab: bool) {
     }
     let win = Rc::downgrade(w);
     let obj = v.block_object.clone();
+    let vol = v.clone();
+    // A drive held open without mounting is let go first: the system cannot mount what is claimed.
+    if let Some(path) = failbrauwser::blockdev::device_path(v) {
+        failbrauwser::blockdev::close(&path);
+    }
     set_busy(&obj, true);
     glib::spawn_future_local(async move {
         let res = mount(&obj).await;
         set_busy(&obj, false);
         match res {
             Ok(path) => show(Location::Dir(path)),
+            // The system has no driver for it, say: the readers may well read it.
+            Err(e) if failbrauwser::blockdev::offered(&vol) && failbrauwser::blockdev::mount_failure_falls_back(&e) => {
+                if let Some(w) = win.upgrade() {
+                    open_unmounted(&w, &vol, show, Some(e));
+                }
+            }
             Err(e) => error(&win, "Cannot mount drive", &e),
+        }
+    });
+}
+
+/// Shows a drive's files through failBrauwser's own file system readers, without mounting it: the
+/// device is opened (which may ask for the administrator password) and read once before the folder
+/// is shown, so a drive the readers cannot read either is reported here — with the failed mount's
+/// words, when a mount came first.
+pub fn open_unmounted(w: &Rc<Window>, v: &Volume, show: impl Fn(Location) + 'static, mount_error: Option<String>) {
+    let Some(path) = failbrauwser::blockdev::device_path(v) else { return };
+    let win = Rc::downgrade(w);
+    let key = busy_key(v);
+    set_busy(&key, true);
+    glib::spawn_future_local(async move {
+        let loc = failbrauwser::location::ArchiveLoc::root(path);
+        let probe = loc.clone();
+        let res = gio::spawn_blocking(move || failbrauwser::archive::vfs::Vfs::global().archive(&probe).map(|_| ())).await;
+        set_busy(&key, false);
+        match res {
+            Ok(Ok(())) => show(Location::Archive(loc)),
+            Ok(Err(e)) => {
+                failbrauwser::blockdev::close(&loc.file);
+                let text = match mount_error {
+                    Some(m) => format!("{m}\n\nfailBrauwser's own readers cannot read it either: {e}"),
+                    None => e.to_string(),
+                };
+                error(&win, if text.contains("was not opened") { "The drive was not opened" } else { "Cannot open the drive" }, &text);
+            }
+            Err(_) => error(&win, "Cannot open the drive", "Reading the drive stopped unexpectedly."),
         }
     });
 }
@@ -1543,7 +1606,7 @@ fn fake_lvm(action: &str, device: &str) -> Result<Vec<PathBuf>, String> {
 }
 
 /// Where opened files go: the pane, or a new tab of the window.
-fn shower(w: &Rc<Window>, pane: &Rc<Pane>, new_tab: bool) -> impl Fn(Location) + 'static {
+pub fn shower(w: &Rc<Window>, pane: &Rc<Pane>, new_tab: bool) -> impl Fn(Location) + 'static {
     let (win, pane) = (Rc::downgrade(w), Rc::downgrade(pane));
     move |loc| {
         if new_tab {
@@ -1609,6 +1672,7 @@ pub fn unmount_volume(w: &Rc<Window>, v: &Volume, eject: bool, all: &[Volume]) {
         super::shares::eject(w, v, move |mounts| leave(&w2, mounts));
         return;
     }
+    let_go(w, all.iter().filter(|x| if eject { x.drive_object == v.drive_object } else { x.device == v.device }).chain(std::iter::once(v)));
     #[cfg(windows)]
     return win_unmount_volume(w, v, eject);
     // Encrypted containers with LVM volumes inside: all their volumes are unmounted and
@@ -1915,6 +1979,26 @@ pub fn no_storage(v: &Volume) -> bool {
 }
 
 /// Moves every tab showing a folder below one of `mounts` to the drives page.
+/// Closes the drives among `vols` that are open without mounting; tabs showing them go to the drives
+/// page first (README: *Drives this computer cannot mount*).
+fn let_go<'a>(w: &Window, vols: impl IntoIterator<Item = &'a Volume>) {
+    for v in vols {
+        let Some(path) = failbrauwser::blockdev::device_path(v) else { continue };
+        if !failbrauwser::blockdev::is_open(&path) {
+            continue;
+        }
+        for win in w.app.windows() {
+            for p in win.panes() {
+                if matches!(p.location(), Location::Archive(a) if a.file == path) {
+                    p.navigate(Location::Drives);
+                }
+            }
+        }
+        failbrauwser::blockdev::close(&path);
+        failbrauwser::archive::vfs::Vfs::global().invalidate(&path);
+    }
+}
+
 fn leave(w: &Window, mounts: &[PathBuf]) {
     for win in w.app.windows() {
         for p in win.panes() {
