@@ -1079,7 +1079,15 @@ apfsprogs print it). Whether a switch takes a value is **measured** where the te
 prints `-l label` exactly as it prints `-f force overwrite` — by starting the tool with that switch alone and
 no device: no format program writes anything without a device, and getopt's own *option requires an argument*
 is the answer that it takes one. A value is passed with its switch or not at all: ticking such a switch keeps
-*Format* shut until the value is typed, and typing a value ticks it. The name entry answers the switch each
+*Format* shut until the value is typed, and typing a value ticks it. A value the switch **may be left without**
+gets an entry marked *optional* that keeps nothing shut: the text says so with a bracket before the `=`
+(`--mbr[=y|n|a]` of dosfstools, `--lock[=<mode>]` of util-linux), and where it does not, the tool is asked three
+times without a device — the switch bare, the switch with a value, and a switch no tool names — and a value that
+changes nothing it answers, while the unknown switch does, went through its parse (`--spartable` of udftools,
+the boolean switches of bcachefs); getopt's own *doesn't allow an argument* is a refusal whatever else it
+answers, and mkfs.exfat, which prints its usage for a refused value and for a missing device alike, is read as
+saying nothing. Such a value travels attached — `--switch=value` on the row's long spelling, `-Xvalue` where it
+has only a short one — since getopt reads a separate word as the device. The name entry answers the switch each
 tool names for the volume's label (`-n` of mkfs.fat, `-L` of most, `-l` of f2fs and reiserfs, `--label` of
 udftools, `-v` of hfsplus), so that row stands nowhere else; for the five known file systems the name is first
 held to the label limit and pinned whole in the two text files, as on Windows. A tool that names no label
@@ -1088,12 +1096,27 @@ switch (minix, gfs2) is formatted without a name, and the entry says so instead 
 program would otherwise pick the FAT size by the volume's, and a 64 MB stick came out FAT16 when FAT32 was
 chosen. `mkfs.btrfs`, `mkfs.xfs`, `mkfs.f2fs` and `mkfs.bcachefs` arrive with their overwrite switch `-f`
 ticked: run as the administrator on a loop device holding NTFS, the first three refused to write over it
-without one, while the window has already asked whether everything on the volume may go. A refused format
+without one, while the window has already asked whether everything on the volume may go. For the same reason
+`mkfs.jfs` and `mkfs.reiserfs` arrive with `-q` ticked and `mkfs.gfs2` with `-O`: the privileged run hands a
+tool no input, and on an SD card on 2026-11-29 those three stopped at their own *Continue (y/n)* and *Are you
+sure you want to proceed? [y/n]* and read the missing answer as no. A refused format
 answers in the tool's own words. The device the format would be written on is asked of this machine before any tool: one it does not
 have is refused *<device> is no device this machine has to format*, the same words on every machine. The
 privileged run trusts nothing of this: it looks the program up again by its name among the programs this
 machine has, asks it for its usage again, and starts it only with switches that usage names — each followed
-by at most one value that is no switch — and the one device as the last argument. Measured on 2026-11-27 with
+by at most one value that is no switch — and the one device as the last argument. Every mkfs refuses a mounted
+device, so before the tool starts the run takes every mount of the device away with `umount` — the device's own
+and, for a whole disk, each of its partitions' as the kernel's mount table names them — and a tab browsing the
+volume goes to the drives page first, as it does before an unmount; a mount that will not go (a folder still in
+use elsewhere) is the answer in `umount`'s own words, and nothing is written. The run is the administrator
+through `pkexec` and the window is not, so the answer file is handed to the owner of the user's runtime folder
+it lies in: left the administrator's, mode 0600, the window cannot read it and tells a format that worked as a
+run that wrote no answer. Since the format leaves the volume mounted nowhere, a name the file system holds
+only shortened is answered as having no folder for its pin; mounting the volume and renaming it writes the pin.
+Through `pkexec` on 2026-11-29, a mounted FAT32 partition of an SD card was unmounted, formatted and answered
+for this way. On the whole card, `mkfs.exfat -P mbr` and `-P gpt`, `mkfs.vfat --mbr` and `mkfs.udf
+--bootarea=mbr` each wrote their table and file system; `mkfs.vfat` refuses a whole disk whose old partitions
+the kernel still lists, which is its own guard. Measured on 2026-11-27 with
 the 22 programs of an Arch Linux machine (tests/fixtures/mkfs holds what each printed): every label row is the
 right one, every program names its rows in under a quarter of a second with the probes run eight at a time,
 and every command built for FAT, FAT32, exFAT and UDF wrote that file system onto an image file; mkfs.ntfs

@@ -465,6 +465,8 @@ impl Page {
                 entry.set_widget_name(&format!("value:{switch}"));
                 entry.set_width_chars(16);
                 entry.set_valign(gtk::Align::Start);
+                // A value the switch may be left without says so where it is typed.
+                if row.optional { entry.set_placeholder_text(Some("optional")); }
                 self.more.attach(&entry, 1, at, 1, 1);
                 entry
             });
@@ -603,7 +605,7 @@ impl Page {
                 said = format!("{} names no switch for a volume label; leave the name empty", tool.program);
                 ok = false;
             }
-            if ok && let Some(switch) = self.switches.borrow().iter().find(|switch| switch.tick.is_active() && switch.value.as_ref().is_some_and(|entry| entry.text().is_empty())) {
+            if ok && let Some(switch) = self.switches.borrow().iter().find(|switch| switch.tick.is_active() && !switch.row.optional && switch.value.as_ref().is_some_and(|entry| entry.text().is_empty())) {
                 said = format!("{} takes a value: type it, or untick the switch", mkfs::spelling(&switch.row));
                 ok = false;
             }

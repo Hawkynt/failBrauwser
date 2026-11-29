@@ -16,11 +16,15 @@ use super::FileSystem;
 use std::path::PathBuf;
 
 /// One switch line as a tool's own usage text names it: every spelling that line spells out, whether the
-/// switch takes a value, and the tool's own words for it (the rest of the line).
+/// switch takes a value, whether that value may be left out, and the tool's own words for it (the rest of the
+/// line).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub spellings: Vec<String>,
     pub takes_value: bool,
+    /// The value may be left out (`--mbr[=y|n|a]`): the switch then stands bare, and a value given rides
+    /// attached to it, the one shape getopt reads an optional value in.
+    pub optional: bool,
     pub words: String,
 }
 
@@ -40,14 +44,15 @@ pub fn parse(text: &str) -> Vec<Row> {
         let trimmed = line.trim_start();
         if !trimmed.starts_with('-') || trimmed.starts_with("---") { continue; }
         let mut spellings: Vec<String> = Vec::new();
-        let mut takes_value = false;
+        let (mut takes_value, mut optional) = (false, false);
         let mut words: Vec<&str> = Vec::new();
         for token in trimmed.split_whitespace() {
             // `-L | --volume-label=label` (exfatprogs) separates two spellings of one switch with a bar.
             if words.is_empty() && !spellings.is_empty() && token == "|" { continue; }
-            if words.is_empty() && let Some((head, placeholder)) = spelling_of(token) {
+            if words.is_empty() && let Some((head, placeholder, bracketed)) = spelling_of(token) {
                 spellings.push(head);
                 if !placeholder.is_empty() { takes_value = true; }
+                optional |= bracketed;
                 continue;
             }
             if words.is_empty() && !spellings.is_empty() && reads_as_placeholder(token) { takes_value = true; continue; }
@@ -55,7 +60,7 @@ pub fn parse(text: &str) -> Vec<Row> {
         }
         spellings.retain(|spelling| !is_help(spelling));
         if spellings.is_empty() { continue; }
-        let row = Row { spellings, takes_value, words: words.join(" ") };
+        let row = Row { spellings, takes_value, optional, words: words.join(" ") };
         if !rows.iter().any(|held| held.spellings == row.spellings) { rows.push(row); }
     }
     // The synopsis shape (`Usage: mke2fs [-b block-size] [-c|-l filename] [-jnqvDFSV] device`), which
@@ -108,17 +113,17 @@ fn synopsis(text: &str) -> Vec<Row> {
             let mut tokens = alternative.split_whitespace();
             let Some(first) = tokens.next() else { continue };
             let rest: Vec<&str> = tokens.collect();
-            let Some((spelling, placeholder)) = spelling_of(first) else { continue };
+            let Some((spelling, placeholder, bracketed)) = spelling_of(first) else { continue };
             let letters = &spelling[1..];
             if !spelling.starts_with("--") && letters.len() > 1 && rest.is_empty() && placeholder.is_empty() {
                 for letter in letters.chars() {
                     let one = format!("-{letter}");
-                    if !is_help(&one) && !rows.iter().any(|row| row.names(&one)) { rows.push(Row { spellings: vec![one], takes_value: false, words: String::new() }); }
+                    if !is_help(&one) && !rows.iter().any(|row| row.names(&one)) { rows.push(Row { spellings: vec![one], takes_value: false, optional: false, words: String::new() }); }
                 }
                 continue;
             }
             if is_help(&spelling) || rows.iter().any(|row| row.names(&spelling)) { continue; }
-            rows.push(Row { spellings: vec![spelling], takes_value: !placeholder.is_empty() || first.contains('=') || !rest.is_empty(), words: rest.join(" ") });
+            rows.push(Row { spellings: vec![spelling], takes_value: !placeholder.is_empty() || first.contains('=') || !rest.is_empty(), optional: bracketed, words: rest.join(" ") });
         }
     }
     rows
@@ -145,18 +150,20 @@ fn split_alternatives(group: &str) -> Vec<String> {
 }
 
 /// The token as a switch's spelling, cut to what stands before an `=` and behind a trailing comma, together
-/// with any placeholder the token itself carries after the `=`. A spelling is dashes, then letters, digits,
-/// dashes or underscores — opening with an alphanumeric and closing on one, so a bare `-`, a line's `--`, a
-/// dangling `-x-` and a slash are prose and not switches.
-fn spelling_of(token: &str) -> Option<(String, &str)> {
+/// with any placeholder the token itself carries after the `=` and whether a bracket opened before that `=`
+/// (`--mbr[=y|n|a]`), which is the tool saying the value may be left out. A spelling is dashes, then letters,
+/// digits, dashes or underscores — opening with an alphanumeric and closing on one, so a bare `-`, a line's
+/// `--`, a dangling `-x-` and a slash are prose and not switches.
+fn spelling_of(token: &str) -> Option<(String, &str, bool)> {
     let (head, placeholder) = token.split_once('=').unwrap_or((token, ""));
     let head = head.trim_end_matches(',');
+    let (head, bracketed) = match head.strip_suffix('[') { Some(head) if !placeholder.is_empty() => (head, true), _ => (head, false) };
     if head.len() < 2 || !head.starts_with('-') || head.starts_with("-/") { return None; }
     let body = head.trim_start_matches('-');
     let valid = body.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         && body.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
         && body.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
-    valid.then(|| (head.to_string(), placeholder))
+    valid.then(|| (head.to_string(), placeholder, bracketed))
 }
 
 /// Whether the word after a switch is the tool naming its own value (`SECTORS`, `NUM`, `[COUNT]`) and not the
@@ -194,11 +201,17 @@ pub fn label_row(rows: &[Row]) -> Option<&Row> {
 /// a device which already holds a file system unless told to overwrite it arrive told so, since the window
 /// has asked the person before anything runs — measured on a loop device holding NTFS: mkfs.btrfs, mkfs.xfs
 /// and mkfs.f2fs refused without `-f`, while mke2fs, mkfs.fat, mkfs.exfat, mkfs.ntfs and mkudffs wrote over it.
+/// And the tools that ask on their own input whether to go on arrive told not to ask, since the privileged run
+/// hands them no input and an unanswered question is a refusal — measured on an SD card on 2026-11-29:
+/// mkfs.jfs and mkfs.reiserfs stopped at *Continue (y/n)* until `-q`, mkfs.gfs2 at *Are you sure you want to
+/// proceed? [y/n]* until `-O`.
 pub fn presets(kind: &str) -> &'static [(&'static str, Option<&'static str>)] {
     match kind {
         "fat" | "msdos" => &[("-F", Some("16"))],
         "vfat" => &[("-F", Some("32"))],
         "btrfs" | "xfs" | "f2fs" | "bcachefs" => &[("-f", None)],
+        "jfs" | "reiserfs" => &[("-q", None)],
+        "gfs2" => &[("-O", None)],
         _ => &[],
     }
 }
@@ -212,11 +225,21 @@ pub fn spelling(row: &Row) -> &str {
 /// The command of one format: the program, every chosen switch with the value given for it, and the one
 /// device last. A long switch carries its value after an `=`, the one shape getopt takes for a value that is
 /// optional as well as for one that is required.
-pub fn command(program: &str, picks: &[(String, Option<String>)], device: &str) -> Vec<String> {
+pub fn command(program: &str, picks: &[(String, Option<String>)], device: &str) -> Vec<String> { command_with(&[], program, picks, device) }
+
+/// The same, with the rows the tool answered: a short switch whose value may be left out carries a value given
+/// to it attached (`-J8M`), since getopt reads the next argument as the device otherwise.
+pub fn command_with(rows: &[Row], program: &str, picks: &[(String, Option<String>)], device: &str) -> Vec<String> {
     let mut out = vec![program.to_string()];
     for (switch, value) in picks {
         match value {
             Some(value) if switch.starts_with("--") => out.push(format!("{switch}={value}")),
+            // An optional value rides on the long spelling where the row has one — the spelling it was measured
+            // on — and attached to the short one where it has none.
+            Some(value) if let Some(row) = rows.iter().find(|row| row.optional && row.names(switch)) => match row.spellings.iter().find(|spelling| spelling.starts_with("--")) {
+                Some(long) => out.push(format!("{long}={value}")),
+                None => out.push(format!("{switch}{value}")),
+            },
             Some(value) => out.extend([switch.clone(), value.clone()]),
             None => out.push(switch.clone()),
         }
@@ -238,8 +261,10 @@ pub fn guard(command: &[String], rows: &[Row]) -> Result<(), String> {
     let mut at = 0;
     while at < middle.len() {
         let argument = middle[at].as_str();
-        let (switch, attached) = match argument.split_once('=') {
-            Some((switch, value)) if switch.starts_with("--") => (switch, Some(value)),
+        let short_optional = rows.iter().filter(|row| row.optional).flat_map(|row| row.spellings.iter()).find(|spelling| spelling.len() == 2 && !spelling.starts_with("--") && argument.len() > 2 && argument.starts_with(spelling.as_str()));
+        let (switch, attached) = match (argument.split_once('='), short_optional) {
+            (Some((switch, value)), _) if switch.starts_with("--") => (switch, Some(value)),
+            (_, Some(spelling)) => (spelling.as_str(), Some(&argument[2..])),
             _ => (argument, None),
         };
         if !switch.starts_with('-') || switch == "-" { return Err(format!("{program} was started with more than one device to write: {argument:?} and {device:?}.")); }
@@ -439,6 +464,26 @@ pub fn takes_value(path: &std::path::Path, switch: &str) -> bool {
     requires_argument(&answer)
 }
 
+/// Whether a tool's answer says the switch it was given takes no value: getopt's own words for a long switch
+/// handed `--switch=value` when it names none.
+pub fn refuses_value(answer: &str) -> bool {
+    let answer = answer.to_lowercase();
+    ["doesn't allow an argument", "does not allow an argument", "does not take an argument", "doesn't take an argument", "takes no argument"].iter().any(|words| answer.contains(words))
+}
+
+/// Whether a bare long switch takes a value it may be left without, from three answers of the tool without a
+/// device: the switch bare, the switch with a value, and a switch no tool names with a value. A value that
+/// changes nothing the tool answers went through its parse; a tool that answers an unknown switch the same
+/// way says nothing at all, and getopt's own refusal is a refusal whatever else the answers say.
+pub fn optional_by_answers(bare: &str, valued: &str, unknown: &str) -> bool {
+    !refuses_value(valued) && bare == valued && unknown != bare
+}
+
+/// A tool's answer to these arguments and no device, which no format program answers by writing anything.
+fn answer_without_device(path: &std::path::Path, arguments: &[String]) -> String {
+    crate::vcs::run::ask(&path.to_string_lossy(), std::path::Path::new("/"), arguments).text
+}
+
 /// Whether a tool's answer says the switch it was given wants a value.
 pub fn requires_argument(answer: &str) -> bool {
     let answer = answer.to_lowercase();
@@ -461,6 +506,17 @@ pub fn rows(tool: &Tool) -> Vec<Row> {
             started.into_iter().filter_map(|handle| handle.join().ok()).collect()
         });
         for (at, takes) in answers { rows[at].takes_value = takes; }
+    }
+    // A bare switch with a long spelling may still take a value it can be left without (`--spartable` of
+    // udftools sets a count it never spells out): getopt refuses a value only where the switch takes none.
+    let bare: Vec<(usize, String)> = (0..rows.len()).filter(|at| !rows[*at].takes_value).filter_map(|at| rows[at].spellings.iter().find(|s| s.starts_with("--")).map(|s| (at, s.clone()))).collect();
+    let unknown = if bare.is_empty() { String::new() } else { answer_without_device(&tool.path, &["--zz-no-such-switch=1".to_string()]) };
+    for chunk in bare.chunks(8) {
+        let answers: Vec<(usize, bool)> = std::thread::scope(|scope| {
+            let started: Vec<_> = chunk.iter().map(|(at, switch)| { let (at, switch, path, unknown) = (*at, switch.clone(), &tool.path, &unknown); scope.spawn(move || (at, optional_by_answers(&answer_without_device(path, std::slice::from_ref(&switch)), &answer_without_device(path, &[format!("{switch}=1")]), unknown))) }).collect();
+            started.into_iter().filter_map(|handle| handle.join().ok()).collect()
+        });
+        for (at, optional) in answers { if optional { rows[at].takes_value = true; rows[at].optional = true; } }
     }
     if let Ok(mut map) = map.lock() { map.insert(tool.path.clone(), rows.clone()); }
     rows
@@ -533,6 +589,59 @@ mod tests {
         assert!(rows.iter().find(|row| row.names("-f")).is_some_and(|row| !row.takes_value), "-f stands alone and its [default: quick] is prose");
     }
 
+    /// A value the tool's own text brackets after an `=` may be left out (`--mbr[=y|n|a]` of dosfstools,
+    /// `--lock[=<mode>]` of util-linux): the switch is a row, it has an entry, and nothing has to be typed into
+    /// it. Before, the bracket made the spelling unreadable and the whole switch was missing from the window.
+    #[test]
+    fn a_value_the_usage_brackets_after_an_equals_sign_may_be_left_out() {
+        let fat = parse(&fixture("mkfs.fat.txt"));
+        let mbr = row(&fat, "--mbr");
+        assert!(mbr.takes_value && mbr.optional, "{mbr:?}");
+        assert!(mbr.words.starts_with("Fill (fake) MBR"), "{mbr:?}");
+        for file in ["mkfs.minix.txt", "mkfs.bfs.txt"] {
+            let lock = parse(&fixture(file));
+            let lock = row(&lock, "--lock");
+            assert!(lock.takes_value && lock.optional, "{file}: {lock:?}");
+        }
+        // A value that has to be given is no optional one.
+        assert!(!row(&fat, "-s").optional);
+        assert!(!row(&parse(EXFAT), "--byte-align").optional);
+    }
+
+    /// The measure of an optional value where the text does not bracket it (`--spartable` of udftools takes a
+    /// count it never spells out): handed a value, the switch answers exactly as it does bare — the parse went
+    /// past it to the missing device — while the tool does answer a switch it does not know differently.
+    /// Measured on 2026-11-29: mkfs.exfat prints its usage for a refused value and for a missing device alike,
+    /// so only that third answer tells the two apart.
+    #[test]
+    fn a_switch_takes_an_optional_value_where_a_value_changes_nothing_the_tool_answers() {
+        let usage = "Usage: mkudffs [options] device";
+        assert!(optional_by_answers(usage, usage, "mkudffs: unrecognized option '--zz'"), "udftools' --spartable");
+        assert!(!optional_by_answers(usage, "mkfs.udf: option '--vat' doesn't allow an argument", "unrecognized"), "getopt's refusal");
+        assert!(!optional_by_answers("missing device", "Usage: mkfs.exfat", "Usage: mkfs.exfat"), "exfatprogs answers a refused value with its usage");
+        assert!(!optional_by_answers(usage, usage, usage), "a tool that answers every switch alike says nothing about any of them");
+        assert!(refuses_value("mkfs.btrfs: option '--reflink' doesn't allow an argument\nusage: ..."));
+        assert!(refuses_value("mkfs: option does not take an argument: reflink"));
+        assert!(!refuses_value("mkudffs: Error: Device not specified"), "a tool that read the value answers about something else");
+    }
+
+    /// A value that may be left out travels attached to its switch, the one shape getopt reads such a value
+    /// in, and leaving it out leaves the bare switch; the gate reads the attached short shape as that switch.
+    #[test]
+    fn an_optional_value_rides_attached_or_not_at_all() {
+        let rows = vec![
+            Row { spellings: vec!["-J".into()], takes_value: true, optional: true, words: String::new() },
+            Row { spellings: vec!["--mbr".into()], takes_value: true, optional: true, words: String::new() },
+            Row { spellings: vec!["-f".into(), "--force".into()], takes_value: true, optional: true, words: String::new() },
+            Row { spellings: vec!["-L".into()], takes_value: true, optional: false, words: String::new() },
+        ];
+        let picks = vec![("-J".to_string(), Some("8M".to_string())), ("--mbr".to_string(), None), ("-f".to_string(), Some("1".to_string())), ("-L".to_string(), Some("x".to_string()))];
+        let command = command_with(&rows, "mkfs.x", &picks, "/dev/sdz1");
+        assert_eq!(command, ["mkfs.x", "-J8M", "--mbr", "--force=1", "-L", "x", "/dev/sdz1"], "a row with a long spelling takes its optional value there");
+        assert_eq!(guard(&command, &rows), Ok(()));
+        assert!(guard(&["mkfs.x".into(), "-Lx".into(), "/dev/sdz1".into()], &rows).is_err(), "only a switch whose value may be left out is read attached");
+    }
+
     #[test]
     fn a_usage_that_answers_nothing_readable_names_no_switch_at_all() {
         assert_eq!(parse(""), Vec::new(), "no words name nothing");
@@ -556,7 +665,7 @@ mod tests {
     /// synopsis of brackets — and the switches a person needs most stand among them with the right shape.
     #[test]
     fn every_preset_is_a_switch_the_tool_s_own_usage_names_as_it_is_given() {
-        for (kind, file) in [("fat", "mkfs.fat.txt"), ("msdos", "mkfs.fat.txt"), ("vfat", "mkfs.fat.txt"), ("btrfs", "mkfs.btrfs.txt"), ("xfs", "mkfs.xfs.txt"), ("f2fs", "mkfs.f2fs.txt"), ("bcachefs", "mkfs.bcachefs.txt")] {
+        for (kind, file) in [("fat", "mkfs.fat.txt"), ("msdos", "mkfs.fat.txt"), ("vfat", "mkfs.fat.txt"), ("btrfs", "mkfs.btrfs.txt"), ("xfs", "mkfs.xfs.txt"), ("f2fs", "mkfs.f2fs.txt"), ("bcachefs", "mkfs.bcachefs.txt"), ("jfs", "mkfs.jfs.txt"), ("reiserfs", "mkfs.reiserfs.txt"), ("gfs2", "mkfs.gfs2.h.txt")] {
             let rows = parse(&fixture(file));
             assert!(!presets(kind).is_empty(), "{kind} arrives with nothing ticked");
             for (switch, value) in presets(kind) {
@@ -564,6 +673,11 @@ mod tests {
             }
         }
         assert!(presets("ext4").is_empty() && presets("ntfs").is_empty(), "a tool that overwrites without being told is told nothing");
+        // The tools that ask on their own input whether to go on arrive told not to ask: the privileged run
+        // gives them no input, and an unanswered question is a refusal (measured on 2026-11-29).
+        assert_eq!(presets("jfs"), [("-q", None)]);
+        assert_eq!(presets("reiserfs"), [("-q", None)]);
+        assert_eq!(presets("gfs2"), [("-O", None)]);
     }
 
     #[test]

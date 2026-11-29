@@ -1256,7 +1256,12 @@ fn format_volume(win: Weak<Window>, v: &Volume, request: super::format::Request)
     #[cfg(windows)]
     let act = move || failbrauwser::fsformat::act::format(&vol, request.0, &request.1);
     #[cfg(not(windows))]
-    let act = move || failbrauwser::fsformat::act::format_with(&vol, &request);
+    let act = {
+        // The privileged run unmounts the volume before the tool writes it, so a tab browsing it must not keep
+        // it busy: those tabs go to the drives page first, as they do before an unmount.
+        if let Some(w) = win.upgrade() { leave(&w, &vol.mount_points); }
+        move || failbrauwser::fsformat::act::format_with(&vol, &request)
+    };
     glib::spawn_future_local(async move {
         let answer = gio::spawn_blocking(act).await.map_err(|_| "the format run ended".to_string()).and_then(|r| r);
         set_busy(&key, false);

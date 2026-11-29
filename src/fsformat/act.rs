@@ -157,7 +157,14 @@ pub fn format_with(volume: &Volume, choice: &ToolChoice) -> Result<String, Strin
     let answer = elevated(FORMAT, &arguments)?;
     let mut chosen = vec![(FormatOption::VolumeName, Value::Text(choice.name.clone()))];
     if let Some(shape) = choice.icon { chosen.push((FormatOption::DeviceIcon, Value::Text(shape.asset().to_string()))); }
-    Ok(format_words(volume, &word, &chosen, &answer))
+    Ok(format_words(&unmounted(volume), &word, &chosen, &answer))
+}
+
+/// The volume as the privileged run leaves it over there: the same device, mounted nowhere, since that run
+/// unmounts every folder of the device before the tool writes it — the folders the volume named are gone.
+#[cfg(not(windows))]
+fn unmounted(volume: &Volume) -> Volume {
+    Volume { mount_points: Vec::new(), ..volume.clone() }
 }
 
 /// The command of a format over there, and the word of the file system it writes. The device answers first,
@@ -188,7 +195,7 @@ fn command_of(tool: &super::mkfs::Tool, rows: &[super::mkfs::Row], volume: &Volu
             picks.push((super::mkfs::spelling(row).to_string(), Some(label)));
         }
     }
-    let command = super::mkfs::command(&tool.program, &picks, &volume.device);
+    let command = super::mkfs::command_with(rows, &tool.program, &picks, &volume.device);
     super::mkfs::guard(&command, rows)?;
     Ok(command)
 }
@@ -388,7 +395,77 @@ fn write_outcome(path: &str, text: &str) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW).mode(0o600);
     }
-    std::io::Write::write_all(&mut options.open(path)?, text.as_bytes())
+    let mut file = options.open(path)?;
+    // The run that writes this is the administrator's and the window that reads it is not: the file goes to
+    // whoever owns the folder it lies in, which is the user's own runtime folder.
+    #[cfg(unix)]
+    if let Some(folder) = Path::new(path).parent().and_then(|folder| std::fs::metadata(folder).ok())
+        && let Some((uid, gid)) = answer_owner(unsafe { libc::geteuid() }, &folder) {
+        std::os::unix::fs::fchown(&file, Some(uid), Some(gid))?;
+    }
+    std::io::Write::write_all(&mut file, text.as_bytes())
+}
+
+/// Who an answer file is handed to: the owner of its folder, where this run is the administrator — the only
+/// one who may hand a file over — and nobody where the file is already the reader's own.
+#[cfg(unix)]
+fn answer_owner(euid: u32, folder: &std::fs::Metadata) -> Option<(u32, u32)> {
+    use std::os::unix::fs::MetadataExt;
+    (euid == 0).then(|| (folder.uid(), folder.gid()))
+}
+
+/// The folders a device is mounted at, as the kernel's mount table names them: where the device itself is
+/// the source, and for a whole disk where one of its partitions is (`sdb1` of `sdb`, `mmcblk0p1` of
+/// `mmcblk0`). `resolve` names the device a source stands for, since a source may be a link to it. The table
+/// escapes a space, a tab, a newline and a backslash in a folder's name as three octal digits.
+#[cfg_attr(windows, allow(dead_code))]
+fn mounts_of(device: &str, table: &str, resolve: impl Fn(&str) -> String) -> Vec<PathBuf> {
+    let partition_of = |source: &str| {
+        let Some(rest) = source.strip_prefix(device) else { return false };
+        let digits = if device.ends_with(|c: char| c.is_ascii_digit()) { rest.strip_prefix('p').unwrap_or("") } else { rest };
+        !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+    };
+    table.lines().filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        let (source, folder) = (fields.next()?, fields.next()?);
+        let source = resolve(&unescape_mount(source));
+        (source == device || partition_of(&source)).then(|| PathBuf::from(unescape_mount(folder)))
+    }).collect()
+}
+
+/// A field of the mount table with its `\ooo` escapes turned back into the characters they stand for.
+#[cfg_attr(windows, allow(dead_code))]
+fn unescape_mount(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'\\' && at + 3 < bytes.len() && bytes[at + 1..at + 4].iter().all(|b| (b'0'..=b'7').contains(b)) {
+            out.push((bytes[at + 1] - b'0') * 64 + (bytes[at + 2] - b'0') * 8 + (bytes[at + 3] - b'0'));
+            at += 4;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// Every mount of the device taken away before a tool writes it, by the administrator's own `umount`: every
+/// mkfs refuses a mounted device, and the window has already asked whether everything on it may go. A mount
+/// that will not go — a folder still in use — is the answer, in `umount`'s own words, and nothing is written.
+#[cfg(not(windows))]
+fn unmount_all(device: &str) -> Result<(), String> {
+    let device = std::fs::canonicalize(device).map(|path| path.to_string_lossy().to_string()).unwrap_or_else(|_| device.to_string());
+    let table = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+    let resolve = |source: &str| if source.starts_with('/') { std::fs::canonicalize(source).map(|path| path.to_string_lossy().to_string()).unwrap_or_else(|_| source.to_string()) } else { source.to_string() };
+    // The deepest first, so a mount inside another one is gone before the one that holds it.
+    let mut folders = mounts_of(&device, &table, resolve);
+    folders.sort_by_key(|folder| std::cmp::Reverse(folder.components().count()));
+    for folder in folders {
+        run_tool_as_read(&["umount".to_string(), folder.to_string_lossy().to_string()]).map_err(|why| format!("{} is still in use at {}, so nothing was written: {why}", device, folder.display()))?;
+    }
+    Ok(())
 }
 
 /// The answer of a privileged run: whether the act worked, and the words that go with it.
@@ -509,6 +586,7 @@ fn run_format(arguments: &[String]) -> Result<String, String> {
         // *Formatting a volume*).
         let tool = super::mkfs::find(program).filter(|tool| tool.program == *program).ok_or_else(|| format!("{program:?} is not a format program this machine has."))?;
         super::mkfs::guard(&command, &super::mkfs::named_switches(&tool))?;
+        unmount_all(command.last().map(String::as_str).unwrap_or_default())?;
         let mut run = command.clone();
         run[0] = tool.path.to_string_lossy().to_string();
         run_tool_as_read(&run)
@@ -829,6 +907,59 @@ mod tests {
         assert!(write_outcome(&link.to_string_lossy(), "ok\nwords").is_err());
         assert_eq!(std::fs::read(&victim).expect("the file"), b"keep me");
         assert!(outcome_path(FORMAT).starts_with(gtk::glib::user_runtime_dir()), "the answer lies in the user's own runtime folder");
+    }
+
+    /// Given a mounted volume, when the privileged run unmounted it and formatted it, then the words afterwards
+    /// name no folder for the pin instead of staging a file in the folder the unmount took away (measured
+    /// 2026-11-29 through pkexec on an SD card: "autorun.inf could not be staged" before, the sentence after).
+    #[cfg(not(windows))]
+    #[test]
+    fn a_formatted_volume_names_no_folder_since_the_format_unmounted_it() {
+        let gone = std::env::temp_dir().join("failbrauwser-no-such-mount-folder");
+        let volume = Volume { device: "/dev/sdz1".into(), mount_points: vec![gone], ..Default::default() };
+        let after = unmounted(&volume);
+        assert!(after.mount_points.is_empty());
+        assert_eq!(after.device, volume.device);
+        let fits = format_words(&after, "FAT32", &[(FormatOption::VolumeName, Value::Text("ELEVATED".into()))], "mkfs.fat 4.2");
+        assert_eq!(fits, "mkfs.fat 4.2");
+        let pinned = format_words(&after, "FAT32", &[(FormatOption::VolumeName, Value::Text("Elevated".into()))], "mkfs.fat 4.2");
+        assert!(pinned.contains("names no folder to write the pin into"), "{pinned}");
+        assert!(!pinned.contains("could not be staged"), "{pinned}");
+    }
+
+    /// The privileged run is the administrator and the window is not: the answer file belongs to whoever owns
+    /// the folder it lies in — the user's own runtime folder — and that owner may read it. A file left the
+    /// administrator's, mode 0600, is unreadable to the window, which then tells a format that worked as a run
+    /// that wrote no answer. Measured through pkexec on 2026-11-29: the window read the answer.
+    #[cfg(unix)]
+    #[test]
+    fn the_answer_belongs_to_the_owner_of_the_folder_it_lies_in() {
+        use std::os::unix::fs::MetadataExt;
+        let here = tempfile::tempdir().expect("a folder of its own");
+        let path = here.path().join("answer.out");
+        write_outcome(&path.to_string_lossy(), "ok\nwords").expect("the answer");
+        let (file, folder) = (std::fs::metadata(&path).expect("the file"), std::fs::metadata(here.path()).expect("the folder"));
+        assert_eq!((file.uid(), file.gid()), (folder.uid(), folder.gid()));
+        assert_eq!(file.mode() & 0o777, 0o600, "nobody but that owner reads it");
+        assert_eq!(answer_owner(0, &folder), Some((folder.uid(), folder.gid())), "the administrator hands it over");
+        assert_eq!(answer_owner(folder.uid() + 1, &folder), None, "anyone else keeps what is theirs, since only the administrator may hand a file over");
+    }
+
+    /// Every mkfs refuses a device that is mounted, so the privileged run takes every mount of it away first:
+    /// the device itself, and for a whole disk each of its partitions — and nothing of a disk whose name only
+    /// starts the same way.
+    #[test]
+    fn the_mounts_of_a_device_are_the_device_s_own_and_its_partitions() {
+        let table = "/dev/nvme0n1p1 /boot vfat rw 0 0\n/dev/mmcblk0p1 /run/media/me/SD\\040CARD vfat rw 0 0\n/dev/mmcblk0 /mnt/whole ext4 rw 0 0\n/dev/mmcblk01 /mnt/other ext4 rw 0 0\n/dev/sdb1 /mnt/b ext4 rw 0 0\n/dev/sdb12 /mnt/b12 ext4 rw 0 0\n/dev/sdba1 /mnt/ba ext4 rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n";
+        let same = |source: &str| source.to_string();
+        assert_eq!(mounts_of("/dev/mmcblk0p1", table, same), vec![PathBuf::from("/run/media/me/SD CARD")], "the escaped space is a space");
+        assert_eq!(mounts_of("/dev/mmcblk0", table, same), vec![PathBuf::from("/run/media/me/SD CARD"), PathBuf::from("/mnt/whole")]);
+        assert_eq!(mounts_of("/dev/sdb", table, same), vec![PathBuf::from("/mnt/b"), PathBuf::from("/mnt/b12")]);
+        assert_eq!(mounts_of("/dev/sdb1", table, same), vec![PathBuf::from("/mnt/b")]);
+        assert!(mounts_of("/dev/sdc", table, same).is_empty());
+        // A source named through a link is the device the link names.
+        let linked = "/dev/disk/by-label/SD /run/media/me/SD vfat rw 0 0\n";
+        assert_eq!(mounts_of("/dev/mmcblk0p1", linked, |source| if source == "/dev/disk/by-label/SD" { "/dev/mmcblk0p1".into() } else { source.into() }), vec![PathBuf::from("/run/media/me/SD")]);
     }
 
     #[test]
