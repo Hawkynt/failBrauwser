@@ -81,22 +81,42 @@ public sealed class Nested : IDisposable {
         }
       }
       owned.Add(current);
-      foreach (var level in levels) {
-        var (entry, encrypted) = OpenEntry(current, format, name, level);
-        owned.Add(entry);
-        if (encrypted) readOnly ??= "Inside an encrypted container, archives open read-only.";
-        else if (level.Password != null) readOnly ??= "Inside a password-protected archive, archives open read-only.";
-        else if (!Commands.IsWritable(format)) readOnly ??= $"It lies inside a {format} archive, which cannot be changed.";
-        name = Commands.Normalize(level.Entry);
-        current = entry;
-        format = Detect(name, current);
-        if (format == F.Unknown) throw new NotSupportedException($"“{name}” is not an archive that can be opened as a folder.");
-      }
-      return new Nested(current, format, name, readOnly, owned);
+      return Descend(current, format, name, readOnly, levels, owned);
     } catch {
       for (var i = owned.Count - 1; i >= 0; --i) owned[i].Dispose();
       throw;
     }
+  }
+
+  /// <summary>
+  /// Opens <paramref name="levels"/> one inside the other, starting at <paramref name="root"/>, an
+  /// opened drive read as <paramref name="format"/> (see <see cref="Device"/>). Everything found on a
+  /// drive this way opens read-only: an edit would need a working copy written back onto the drive.
+  /// </summary>
+  public static Nested OpenOn(Stream root, F format, string name, IReadOnlyList<Level> levels) {
+    if (levels.Count == 0) throw new ProtocolException("no nested level given");
+    var owned = new List<IDisposable> { root };
+    try {
+      return Descend(root, format, name, "Inside a drive opened without mounting, what is found in it opens read-only.", levels, owned);
+    } catch {
+      for (var i = owned.Count - 1; i >= 0; --i) owned[i].Dispose();
+      throw;
+    }
+  }
+
+  private static Nested Descend(Stream current, F format, string name, string? readOnly, IReadOnlyList<Level> levels, List<IDisposable> owned) {
+    foreach (var level in levels) {
+      var (entry, encrypted) = OpenEntry(current, format, name, level);
+      owned.Add(entry);
+      if (encrypted) readOnly ??= "Inside an encrypted container, archives open read-only.";
+      else if (level.Password != null) readOnly ??= "Inside a password-protected archive, archives open read-only.";
+      else if (!Commands.IsWritable(format)) readOnly ??= $"It lies inside a {format} archive, which cannot be changed.";
+      name = Commands.Normalize(level.Entry);
+      current = entry;
+      format = Detect(name, current);
+      if (format == F.Unknown) throw new NotSupportedException($"“{name}” is not an archive that can be opened as a folder.");
+    }
+    return new Nested(current, format, name, readOnly, owned);
   }
 
   /// <summary>What VeraCrypt, LUKS, BitLocker and dm-crypt name a volume's decrypted contents.</summary>

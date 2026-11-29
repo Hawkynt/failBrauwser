@@ -174,7 +174,7 @@ public static class Commands {
   // ── Open as <kind>: force a format the name/content do not give away ──
 
   /// <summary>Turns a format id (formats_table.rs) into its enum member; ids match the generated names case-insensitively.</summary>
-  private static F ParseFormat(string id) =>
+  internal static F ParseFormat(string id) =>
     Enum.TryParse<F>(id, ignoreCase: true, out var f) ? f : throw new NotSupportedException($"No such format '{id}'.");
 
   /// <summary>Lists with the named format's own reader, whatever the file's name or contents would detect.</summary>
@@ -207,7 +207,7 @@ public static class Commands {
     WriteEntries(w, entries);
   }
 
-  private static void WriteEntries(Utf8JsonWriter w, List<ArchiveEntry> entries) {
+  internal static void WriteEntries(Utf8JsonWriter w, List<ArchiveEntry> entries) {
     w.WriteStartArray("entries");
     foreach (var e in entries) {
       w.WriteStartObject();
@@ -280,7 +280,7 @@ public static class Commands {
     w.WriteNumber("nested_levels", levels.Count);
   }
 
-  private static List<ArchiveEntry> ListOpened(Nested n, string? password) {
+  internal static List<ArchiveEntry> ListOpened(Nested n, string? password) {
     n.Stream.Position = 0;
     if (FormatRegistry.GetArchiveOps(n.Format.ToString()) is { } ops)
       return ops.List(n.Stream, password)
@@ -418,7 +418,7 @@ public static class Commands {
     if (fresh.Count > 0) ArchiveOperations.Add(archive, fresh, opts);
   }
 
-  private static void Expand(AddItem item, List<ArchiveInput> into) {
+  internal static void Expand(AddItem item, List<ArchiveInput> into) {
     var name = Normalize(item.Name);
     if (name.Length == 0) throw new ProtocolException("empty entry name");
     if (name.Split('/').Any(p => p is ".." or ".")) throw new ProtocolException($"invalid entry name '{item.Name}'");

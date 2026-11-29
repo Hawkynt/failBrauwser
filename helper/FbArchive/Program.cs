@@ -8,7 +8,9 @@ namespace FbArchive;
 /// Line based JSON protocol. Every request is one JSON object on one line of stdin and gets
 /// exactly one JSON object on one line of stdout. Requests are handled strictly in order.
 /// <c>--version</c> answers the protocol version and leaves; <c>--parent &lt;pid&gt;</c> names the
-/// instance this helper ends with (see <see cref="ParentWatch"/>).
+/// instance this helper ends with (see <see cref="ParentWatch"/>); <c>--device &lt;path&gt; &lt;fd&gt;
+/// &lt;size&gt; &lt;r|rw&gt;</c> hands it an opened drive, and requests naming that path are answered
+/// from it (see <see cref="Device"/>).
 /// </summary>
 public static class Program {
   public const int ProtocolVersion = 1;
@@ -20,6 +22,7 @@ public static class Program {
     }
 
     ParentWatch.StartIfAsked(args);
+    Device.StartIfAsked(args);
     var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
     var stdout = Console.OpenStandardOutput();
     Progress.Stdout = stdout;
@@ -56,6 +59,21 @@ public static class Program {
           case "hello": w.WriteNumber("version", ProtocolVersion); break;
           case "quit": quit = true; break;
           case "formats": Commands.Formats(w); break;
+          case "probe" when OnDevice(req, "path") is { } d: DeviceCommands.Probe(w, d); break;
+          case "list" when OnDevice(req) is { } d && Levels(req) is { } levels:
+            DeviceCommands.ListNested(w, d, OptStr(req, "format"), levels, OptStr(req, "password"));
+            break;
+          case "list" when OnDevice(req) is { } d: DeviceCommands.List(w, d, OptStr(req, "password"), OptStr(req, "format")); break;
+          case "extract" when OnDevice(req) is { } d && Levels(req) is { } levels:
+            DeviceCommands.ExtractNested(w, d, OptStr(req, "format"), levels, Str(req, "dest"), OptStrArray(req, "entries"), OptStr(req, "password"));
+            break;
+          case "extract" when OnDevice(req) is { } d:
+            DeviceCommands.Extract(d, Str(req, "dest"), OptStrArray(req, "entries"), OptStr(req, "password"), OptStr(req, "format"));
+            break;
+          case "add" when OnDevice(req) is { } d: DeviceCommands.Add(d, Items(req), OptStr(req, "password")); break;
+          case "remove" when OnDevice(req) is { } d: DeviceCommands.Remove(d, OptStrArray(req, "names") ?? [], OptStr(req, "password")); break;
+          case "rename" when OnDevice(req) is { } d: DeviceCommands.Rename(d, Str(req, "from"), Str(req, "to"), OptStr(req, "password")); break;
+          case "mkdir" when OnDevice(req) is { } d: DeviceCommands.Mkdir(d, Str(req, "name"), OptStr(req, "password")); break;
           case "probe": Commands.Probe(w, Str(req, "path")); break;
           case "list" when Levels(req) is { } levels:
             Commands.ListNested(w, Str(req, "archive"), OptStr(req, "format"), levels, OptStr(req, "password"));
@@ -89,6 +107,10 @@ public static class Program {
     }
     return buffer.ToArray();
   }
+
+  /// <summary>The opened drive, when the request's path names it.</summary>
+  private static Device? OnDevice(JsonElement req, string field = "archive")
+    => Device.Current is { } d && OptStr(req, field) is { } path && d.Names(path) ? d : null;
 
   private static string Str(JsonElement req, string name)
     => req.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String
