@@ -56,6 +56,19 @@ public sealed class Device : IDisposable {
   /// <summary>Puts everything written so far onto the device itself.</summary>
   public void Flush() => _blocks.Flush();
 
+  /// <summary>
+  /// Runs one edit of the volume. What it writes is held back and reaches the device only when it
+  /// finished: an edit that throws — a rebuild cut short by the device keeping its size, an editor
+  /// that gave up — leaves the device as it was, and of what it wrote only the blocks that differ
+  /// from the device are written, then put onto it before this returns.
+  /// </summary>
+  public void Change(Action<Stream> edit) {
+    using var staged = new StagedBlocks(_blocks);
+    using (var s = new DeviceStream(staged, Size, Writable)) edit(s);
+    staged.Commit();
+    _blocks.Flush();
+  }
+
   public void Dispose() => (_blocks as IDisposable)?.Dispose();
 }
 
@@ -193,4 +206,75 @@ public sealed class DeviceStream(IBlockAccess blocks, long length, bool writable
     got = blocks.Read(blockStart, block.AsSpan(0, size));
     return block;
   }
+}
+
+/// <summary>
+/// Block access that holds every write back, block by block, over the device it reads through: reads
+/// see the held blocks, a block written as the device already holds it is not held at all, and only
+/// <see cref="Commit"/> writes the held blocks onto the device, in the order they lie there. The held
+/// blocks wait in a scratch file that is deleted when this is disposed, so an edit that writes a large
+/// file holds no more memory than one that writes a small one.
+/// </summary>
+public sealed class StagedBlocks(IBlockAccess device) : IBlockAccess, IDisposable {
+  private const int BlockSize = DeviceStream.BlockSize;
+  private readonly SortedDictionary<long, (long Slot, int Length)> _held = [];
+  private FileStream? _spool;
+  private long _slots;
+
+  private FileStream Spool => _spool ??= new FileStream(
+    Path.Combine(Path.GetTempPath(), $"fb-archive-staged-{Guid.NewGuid():N}.bin"),
+    FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, BlockSize, FileOptions.DeleteOnClose);
+
+  public int Read(long offset, Span<byte> buffer) {
+    var n = device.Read(offset, buffer);
+    var block = new byte[BlockSize];
+    for (var at = offset - offset % BlockSize; at < offset + n; at += BlockSize) {
+      if (!_held.TryGetValue(at, out var held)) continue;
+      RandomAccess.Read(Spool.SafeFileHandle, block.AsSpan(0, held.Length), held.Slot * BlockSize);
+      var from = Math.Max(at, offset);
+      var to = Math.Min(at + held.Length, offset + n);
+      if (to > from) block.AsSpan((int)(from - at), (int)(to - from)).CopyTo(buffer[(int)(from - offset)..]);
+    }
+    return n;
+  }
+
+  /// <summary>Takes whole blocks at block offsets (the device's last block may be short), as <see cref="DeviceStream"/> writes them.</summary>
+  public void Write(long offset, ReadOnlySpan<byte> buffer) {
+    if (offset % BlockSize != 0) throw new ArgumentException($"offset {offset} is not on a block", nameof(offset));
+    var onDevice = new byte[BlockSize];
+    for (var done = 0; done < buffer.Length; done += BlockSize) {
+      var piece = buffer.Slice(done, Math.Min(BlockSize, buffer.Length - done));
+      var at = offset + done;
+      var got = device.Read(at, onDevice.AsSpan(0, piece.Length));
+      if (got == piece.Length && piece.SequenceEqual(onDevice.AsSpan(0, piece.Length))) {
+        _held.Remove(at); // its slot stays unused; the scratch file goes as a whole
+        continue;
+      }
+      var slot = _held.TryGetValue(at, out var held) ? held.Slot : _slots++;
+      RandomAccess.Write(Spool.SafeFileHandle, piece, slot * BlockSize);
+      _held[at] = (slot, piece.Length);
+    }
+  }
+
+  /// <summary>Nothing to flush while held; <see cref="Commit"/> is what writes.</summary>
+  public void Flush() { }
+
+  /// <summary>Writes every held block onto the device, neighbours together up to a mebibyte a write, and lets go of them.</summary>
+  public void Commit() {
+    const int Run = 256 * BlockSize;
+    var run = new byte[Run];
+    long start = -1;
+    var used = 0;
+    void Out() { if (used > 0) device.Write(start, run.AsSpan(0, used)); used = 0; }
+    foreach (var (at, held) in _held) {
+      if (used > 0 && (at != start + used || used + held.Length > Run || used % BlockSize != 0)) Out();
+      if (used == 0) start = at;
+      RandomAccess.Read(Spool.SafeFileHandle, run.AsSpan(used, held.Length), held.Slot * BlockSize);
+      used += held.Length;
+    }
+    Out();
+    _held.Clear();
+  }
+
+  public void Dispose() => _spool?.Dispose();
 }

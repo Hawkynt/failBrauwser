@@ -130,7 +130,7 @@ public static class Commands {
   public static bool CanCreate(IFormatDescriptor d) => d.Capabilities.HasFlag(FormatCapabilities.CanCreate) && !NoCreate.Contains(d.Id);
 
   /// <summary>Formats that list and extract, but whose edits do not work on files.</summary>
-  private static readonly Dictionary<string, string> NotEditable = new(StringComparer.OrdinalIgnoreCase) {
+  internal static readonly Dictionary<string, string> NotEditable = new(StringComparer.OrdinalIgnoreCase) {
     ["BinCue"] = "BIN/CUE images are changed a sector at a time, not file by file.",
     ["Ods1"] = "Editing ODS-1 volumes damages file contents.",
     ["VeraCrypt"] = "An encrypted volume opens read-only; creating, resizing or re-keying a container stays with the VeraCrypt program.",

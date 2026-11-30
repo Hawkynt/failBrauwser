@@ -99,6 +99,46 @@ internal static class ReiserFsInPlaceAdder {
   private const ulong TypeDirentryV2 = 3UL << 60;
 
   /// <summary>
+  /// Creates the directory <paramref name="name"/> (and any missing directory above it) in place,
+  /// empty. A directory of that name already there is left as it is and the image answered
+  /// unchanged; a file of that name is refused. Throws <see cref="NotSupportedException"/> for the
+  /// same structural edge cases <see cref="AddFile"/> does.
+  /// </summary>
+  public static byte[] AddDirectory(byte[] image, string name) {
+    ArgumentNullException.ThrowIfNull(image);
+    ArgumentNullException.ThrowIfNull(name);
+
+    var flat = name.Replace('\\', '/').Trim('/');
+    if (flat.Length == 0)
+      throw new ArgumentException("name is empty", nameof(name));
+    if (Encoding.UTF8.GetByteCount(flat) > 200)
+      throw new NotSupportedException("ReiserFS in-place add: over-long name uses rebuild.");
+
+    var sb = SuperblockOff;
+    var rootBlock = (int)BinaryPrimitives.ReadUInt32LittleEndian(image.AsSpan(sb + Off_RootBlock));
+    if ((long)rootBlock * BlockSize < 0 || (long)rootBlock * BlockSize + BlockSize > image.Length)
+      throw new NotSupportedException("ReiserFS in-place add: root block out of range.");
+
+    var (items, treeBlocks) = ParseWholeTree(image, rootBlock);
+    var (parentDirId, parentObjId, leafName) = ResolveOrCreateParent(image, items, flat);
+    if (FindDirentItem(items, parentDirId, parentObjId) < 0)
+      throw new NotSupportedException("ReiserFS in-place add: target DIRENTRY item not found.");
+
+    var existing = ReadAllDirEntries(items, parentDirId, parentObjId).FirstOrDefault(e => string.Equals(e.Name, leafName, StringComparison.Ordinal));
+    if (existing != null) {
+      var sdIdx = FindSdItem(items, parentObjId, existing.PointedObjId);
+      var isDir = sdIdx >= 0 && (BinaryPrimitives.ReadUInt16LittleEndian(items[sdIdx].Body.AsSpan(0)) & 0xF000) == 0x4000;
+      if (!isDir) throw new IOException($"'{flat}' is a file, not a directory.");
+      // Only the directories above it may have been made new.
+      return RebuildTreeInPlace(image, treeBlocks, items);
+    }
+
+    CreateDirectory(items, parentKeyDirId: parentDirId, parentObjId: parentObjId,
+      newDirObjId: AllocateObjectId(image), name: leafName);
+    return RebuildTreeInPlace(image, treeBlocks, items);
+  }
+
+  /// <summary>
   /// Attempts a genuine in-place add of <paramref name="name"/> into the root
   /// directory of <paramref name="image"/> (a full filesystem image byte array).
   /// Returns the new image bytes (possibly grown past <paramref name="image"/>'s
@@ -222,55 +262,24 @@ internal static class ReiserFsInPlaceAdder {
   }
 
   /// <summary>
-  /// Appends <paramref name="blockCountNeeded"/> dedicated data blocks to the end
-  /// of <paramref name="image"/>, writes <paramref name="data"/> into them, fills
-  /// <paramref name="indirectBody"/> with their absolute block numbers, and flips
-  /// the bitmap / superblock counters. Returns the grown image.
+  /// Gives <paramref name="data"/> <paramref name="blockCountNeeded"/> data blocks: free blocks
+  /// of the bitmap first, first-fit from the low end as reiserfscore's allocator takes them, and
+  /// blocks appended past the end only once the filesystem has none left (an image grows, a volume
+  /// of fixed size — a drive — does not need to). Writes the data into them, fills
+  /// <paramref name="indirectBody"/> with their absolute block numbers, and keeps the bitmap and the
+  /// superblock's counters right. Returns the (possibly grown) image.
   /// </summary>
   private static byte[] AppendDataBlocks(byte[] image, byte[] data, int blockCountNeeded, byte[] indirectBody) {
-    var sb = SuperblockOff;
-    var blockCount = (int)BinaryPrimitives.ReadUInt32LittleEndian(image.AsSpan(sb + Off_BlockCount));
-
-    // Assign block positions for the data run starting just past the current end.
-    // A position that coincides with a region-boundary BITMAP block
-    // (pos % BitmapSpan == 0, pos > 0) is reserved for that bitmap block and
-    // SKIPPED for data, so the contiguous append "jumps over" any new on-disk
-    // bitmap block. The indirect pointers therefore record the true data-block
-    // numbers (which may be discontiguous around a bitmap block).
-    var dataBlocks = new int[blockCountNeeded];
-    var pos = blockCount;
+    var working = image;
+    var from = 0;
     for (var i = 0; i < blockCountNeeded; i++) {
-      while (pos > 0 && pos % BitmapSpan == 0) pos++; // skip bitmap-block slot
-      dataBlocks[i] = pos;
-      pos++;
-    }
-    var newTotalBlocks = blockCountNeeded == 0 ? blockCount : dataBlocks[^1] + 1;
-
-    var working = new byte[(long)newTotalBlocks * BlockSize];
-    Buffer.BlockCopy(image, 0, working, 0, image.Length);
-
-    for (var i = 0; i < blockCountNeeded; i++)
-      BinaryPrimitives.WriteUInt32LittleEndian(indirectBody.AsSpan(i * 4), (uint)dataBlocks[i]);
-    for (var i = 0; i < blockCountNeeded; i++) {
+      var block = AllocateBlock(ref working, ref from);
+      BinaryPrimitives.WriteUInt32LittleEndian(indirectBody.AsSpan(i * 4), (uint)block);
       var srcOff = i * BlockSize;
       var copyLen = Math.Min(BlockSize, data.Length - srcOff);
       if (copyLen > 0)
-        Array.Copy(data, srcOff, working, (long)dataBlocks[i] * BlockSize, copyLen);
+        Array.Copy(data, srcOff, working, (long)block * BlockSize, copyLen);
     }
-
-    // Create + self-mark any new on-disk bitmap blocks the grown filesystem now
-    // needs (one per BitmapSpan region), then mark every data block used and
-    // tail-fill the final bitmap. Bitmap-block slots were skipped above, so no
-    // data pointer ever lands on one.
-    EnsureBitmapBlocks(working, newTotalBlocks);
-    foreach (var b in dataBlocks)
-      SetBitmapBit(working, b);
-    FinalizeBitmapTail(working, newTotalBlocks);
-    BinaryPrimitives.WriteUInt32LittleEndian(working.AsSpan(sb + Off_BlockCount), (uint)newTotalBlocks);
-    // The appended blocks lie BEYOND the old block_count, so they were never part
-    // of the free pool — growing block_count keeps s_free_blocks unchanged (every
-    // new block is created already-used). The freshly-created bitmap blocks are
-    // likewise metadata created already-used.
     return working;
   }
 
@@ -568,6 +577,16 @@ internal static class ReiserFsInPlaceAdder {
   /// larger array when the image grows.
   /// </summary>
   private static int AllocateBlock(ref byte[] image) {
+    var from = 0;
+    return AllocateBlock(ref image, ref from);
+  }
+
+  /// <summary>
+  /// <see cref="AllocateBlock(ref byte[])"/> with the scan starting at <paramref name="from"/>,
+  /// which is left just past the block taken: a caller taking many blocks in a row (a file's data
+  /// run) scans the bitmap once instead of once per block.
+  /// </summary>
+  private static int AllocateBlock(ref byte[] image, ref int from) {
     var sb = SuperblockOff;
     var blockCount = (int)BinaryPrimitives.ReadUInt32LittleEndian(image.AsSpan(sb + Off_BlockCount));
 
@@ -575,8 +594,9 @@ internal static class ReiserFsInPlaceAdder {
     // scanning EVERY bitmap block (not just the first). Reserved low blocks,
     // the journal and the bitmap blocks themselves are already marked used so
     // they will never be picked.
-    for (var b = 0; b < blockCount; b++) {
+    for (var b = from; b < blockCount; b++) {
       if (!IsBitmapBitSet(image, b)) {
+        from = b + 1;
         SetBitmapBit(image, b);
         AdjustFreeBlocks(image, -1);
         image.AsSpan(b * BlockSize, BlockSize).Clear();
@@ -598,6 +618,7 @@ internal static class ReiserFsInPlaceAdder {
     SetBitmapBit(image, newBlock);
     FinalizeBitmapTail(image, newTotal);
     BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(sb + Off_BlockCount), (uint)newTotal);
+    from = newTotal;
     return newBlock;
   }
 

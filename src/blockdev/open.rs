@@ -177,7 +177,7 @@ pub fn udisks(path: &Path) -> Result<Option<DeviceFile>, String> {
             Some(&args),
             Some(glib::VariantTy::new("(h)").unwrap()),
             auth_flags(),
-            -1,
+            crate::drives::AUTH_TIMEOUT_MS,
             gio::UnixFDList::NONE,
             gio::Cancellable::NONE,
         )

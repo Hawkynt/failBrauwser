@@ -314,6 +314,9 @@ public sealed class ReiserFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
       return;
     }
 
+    // Folders first, so an empty one asked for is made and not only the ones files lie in.
+    foreach (var dir in inputs.Where(i => i.IsDirectory))
+      ReiserFsModifier.AddDirectory(archive, dir.ArchiveName);
     foreach (var (name, data) in FilesOnly(inputs)) {
       ReiserFsModifier.AddFile(archive, name, data);
     }

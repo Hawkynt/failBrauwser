@@ -186,6 +186,11 @@ impl Volume {
 /// them: `/boot/efi`).
 const SYSTEM_MOUNTS: &[&str] = &["/boot", "/efi", "/usr", "/var", "/opt", "/srv", "/tmp", "/root", "/nix", "/gnu", "/snap", "/recovery", "/swap"];
 
+/// The timeout of a UDisks2 call that may ask for the administrator password: none (`G_MAXINT`), since
+/// it waits for a person at polkit's prompt, not for a machine. D-Bus's default (`-1`, 25 s) cut such a
+/// call off while the prompt was still open.
+pub const AUTH_TIMEOUT_MS: i32 = i32::MAX;
+
 pub fn is_system_mount(m: &Path) -> bool {
     SYSTEM_MOUNTS.iter().any(|s| m.starts_with(s))
 }
@@ -649,6 +654,14 @@ pub fn read_mountinfo() -> Vec<Volume> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Given a UDisks2 call that may show polkit's password prompt, when a person takes longer than
+    /// D-Bus's default 25 s to type it, then the call still waits for them: measured 2026-11-30, an
+    /// `OpenDevice` with the default timeout answered "Timeout was reached" while the prompt was open.
+    #[test]
+    fn a_call_that_asks_for_a_password_waits_for_the_person() {
+        assert_eq!(AUTH_TIMEOUT_MS, i32::MAX, "G_MAXINT is GDBus's \"no timeout\"; -1 would be the 25 s default");
+    }
 
     #[test]
     fn mountinfo_real_devices_only() {

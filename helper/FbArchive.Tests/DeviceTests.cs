@@ -93,6 +93,45 @@ public class DeviceTests {
     Assert.That(blocks.Writes, Is.Zero);
   }
 
+  [Test]
+  public void AnEditReachesTheDeviceOnlyWhenItFinishesAndOnlyWhereItChangedSomething() {
+    var disk = new byte[4 * DeviceStream.BlockSize];
+    new Random(3).NextBytes(disk);
+    var before = (byte[])disk.Clone();
+    var blocks = new StrictBlocks(disk);
+    var d = new Device("/dev/fb-test-staged", blocks, disk.Length, writable: true);
+    d.Change(s => {
+      s.Write(before.AsSpan(0, 2 * DeviceStream.BlockSize)); // what a FAT editor does: the volume back as it was
+      s.Position = 2 * DeviceStream.BlockSize + 10;
+      s.Write("changed"u8);
+      var back = new byte[7];
+      s.Position = 2 * DeviceStream.BlockSize + 10;
+      s.ReadExactly(back);
+      Assert.That(back, Is.EqualTo("changed"u8.ToArray()), "the edit reads what it wrote");
+      Assert.That(disk, Is.EqualTo(before), "nothing reaches the drive while the edit runs");
+      s.SetLength(disk.Length);
+    });
+    Assert.That(blocks.Writes, Is.EqualTo(1), "only the one block that differs is written");
+    Assert.That(disk.AsSpan(2 * DeviceStream.BlockSize + 10, 7).ToArray(), Is.EqualTo("changed"u8.ToArray()));
+  }
+
+  [Test]
+  public void AnEditThatWouldChangeTheSizeIsRefusedWithNothingWritten() {
+    var disk = new byte[4 * DeviceStream.BlockSize];
+    new Random(5).NextBytes(disk);
+    var before = (byte[])disk.Clone();
+    var blocks = new StrictBlocks(disk);
+    var d = new Device("/dev/fb-test-rebuild", blocks, disk.Length, writable: true);
+    // A rebuild: a smaller volume written from the start, then the stream cut to its length.
+    Assert.Throws<NotSupportedException>(() => d.Change(s => {
+      s.Position = 0;
+      s.Write(new byte[2 * DeviceStream.BlockSize]);
+      s.SetLength(2 * DeviceStream.BlockSize);
+    }));
+    Assert.That(blocks.Writes, Is.Zero);
+    Assert.That(disk, Is.EqualTo(before));
+  }
+
   // ── Real volumes ────────────────────────────────────────────────────
 
   private static DirectoryInfo Scratch() => Directory.CreateTempSubdirectory("fb-device-");
@@ -244,25 +283,179 @@ public class DeviceTests {
     }
   }
 
+  /// <summary>
+  /// ReiserFS, which Linux dropped in 6.13 and Windows never had: made by the real mkfs.reiserfs,
+  /// edited through its in-place S+tree editor, and judged by the real reiserfsck afterwards.
+  /// </summary>
   [Test]
-  public void AVolumeWhoseEditsWouldRebuildOpensReadOnlyAndStaysAsItWas() {
+  public void AReiserFsDriveIsReadAndEditedInPlace() {
     var root = Scratch();
     try {
-      if (Make(root, "minix.img", 16, "mkfs.minix") is not { } img) { Assert.Ignore("mkfs.minix missing"); return; }
-      var before = Sha(img);
+      if (Make(root, "reiser.img", 64, "mkfs.reiserfs", "-q", "-f", "-l", "OLDLINUX") is not { } img) { Assert.Ignore("mkfs.reiserfs missing"); return; }
+      var size = new FileInfo(img).Length;
       using (var d = AsDevice(img)) {
         var listing = Listing(d);
-        Assert.That(listing.GetProperty("writable").GetBoolean(), Is.False);
-        Assert.That(listing.GetProperty("readonly_reason").GetString(), Does.Contain("read-only"));
-        var file = Path.Combine(root.FullName, "a.txt");
-        File.WriteAllText(file, "x");
-        Assert.Throws<NotSupportedException>(() => DeviceCommands.Add(d, [new(file, "a.txt")], null));
-        Assert.Throws<NotSupportedException>(() => DeviceCommands.Mkdir(d, "dir", null));
+        Assert.That(listing.GetProperty("format").GetString(), Is.EqualTo("ReiserFs"));
+        Assert.That(listing.GetProperty("writable").GetBoolean(), Is.True, listing.ToString());
+        Edit(d, root, folders: true);
       }
+      Assert.That(new FileInfo(img).Length, Is.EqualTo(size), "a drive keeps its size");
+      if (Tool("reiserfsck") is { } fsck) {
+        var (code, output) = Run(fsck, "--check", "--yes", "-q", img);
+        Assert.That(code, Is.Zero, output);
+      }
+      if (Tool("debugreiserfs") is { } debug) Assert.That(Run(debug, img).Output, Does.Contain("OLDLINUX"), "the label is kept");
+    } finally {
+      root.Delete(true);
+    }
+  }
+
+  [Test]
+  public void ANewFolderOnAReiserFsDriveIsThereOrTheRequestIsRefused() {
+    var root = Scratch();
+    try {
+      if (Make(root, "reiser.img", 64, "mkfs.reiserfs", "-q", "-f") is not { } img) { Assert.Ignore("mkfs.reiserfs missing"); return; }
+      using (var d = AsDevice(img)) {
+        DeviceCommands.Mkdir(d, "empty", null);
+        DeviceCommands.Mkdir(d, "a/b", null);
+        DeviceCommands.Mkdir(d, "empty", null);
+        Assert.That(Names(Listing(d)), Does.Contain("empty").And.Contain("a").And.Contain("a/b"), "a folder that was answered as made is there");
+      }
+      if (Tool("reiserfsck") is { } fsck) {
+        var (code, output) = Run(fsck, "--check", "--yes", "-q", img);
+        Assert.That(code, Is.Zero, output);
+      }
+    } finally {
+      root.Delete(true);
+    }
+  }
+
+  [Test]
+  public void AReiserFsEditThatWouldWriteTheVolumeAnewIsRefusedWithNothingWritten() {
+    var root = Scratch();
+    try {
+      if (Make(root, "reiser.img", 64, "mkfs.reiserfs", "-q", "-f") is not { } img) { Assert.Ignore("mkfs.reiserfs missing"); return; }
+      var before = Sha(img);
+      var file = Path.Combine(root.FullName, "a.txt");
+      File.WriteAllText(file, "x");
+      // Past 200 bytes of path the in-place editor hands the edit to the rebuild of the whole volume.
+      var deep = string.Join('/', Enumerable.Repeat(new string('d', 50), 5)) + "/a.txt";
+      using (var d = AsDevice(img)) Assert.Throws<NotSupportedException>(() => DeviceCommands.Add(d, [new(file, deep)], null));
       Assert.That(Sha(img), Is.EqualTo(before), "not a byte written");
     } finally {
       root.Delete(true);
     }
+  }
+
+  /// <summary>One file system of the sweep: how the real tools make it and check it.</summary>
+  private sealed record Kind(string Name, string Mkfs, int Mb, string[] Args, string? Fsck = null, string[]? FsckArgs = null, bool FromFolder = false);
+
+  /// <summary>
+  /// Every file system this machine can make, made by its own mkfs and handed over as a drive. Each
+  /// edit either reaches the volume — and the file system's own fsck, where the machine has one,
+  /// finds it clean — or is refused with not a byte of the volume changed. Nothing in between: a
+  /// drive is never left damaged. The report names what each file system came to.
+  /// </summary>
+  [Test]
+  public void EveryFileSystemIsEditedCleanlyOrLeftExactlyAsItWas() {
+    Kind[] kinds = [
+      new("FAT32", "mkfs.vfat", 64, ["-F", "32"], "fsck.fat", ["-n"]),
+      new("FAT16", "mkfs.msdos", 32, [], "fsck.fat", ["-n"]),
+      new("exFAT", "mkfs.exfat", 64, [], "fsck.exfat", ["-n"]),
+      new("ext2", "mkfs.ext2", 32, ["-q", "-F"], "e2fsck", ["-fn"]),
+      new("ext3", "mkfs.ext3", 32, ["-q", "-F"], "e2fsck", ["-fn"]),
+      new("ext4", "mkfs.ext4", 32, ["-q", "-F"], "e2fsck", ["-fn"]),
+      new("NTFS", "mkfs.ntfs", 64, ["-q", "-F", "-f"], "ntfsfix", ["--no-action"]),
+      new("ReiserFS", "mkfs.reiserfs", 64, ["-q", "-f"], "reiserfsck", ["--check", "--yes", "-q"]),
+      new("Btrfs", "mkfs.btrfs", 256, ["-q", "-f"], "btrfs", ["check", "--readonly"]),
+      new("XFS", "mkfs.xfs", 320, ["-q", "-f"], "xfs_repair", ["-n", "-f"]),
+      new("F2FS", "mkfs.f2fs", 128, ["-q", "-f"], "fsck.f2fs", ["--dry-run"]),
+      new("NILFS2", "mkfs.nilfs2", 128, ["-q", "-f", "-B", "1024"]),
+      new("JFS", "mkfs.jfs", 64, ["-q"], "fsck.jfs", ["-n", "-f"]),
+      new("bcachefs", "mkfs.bcachefs", 256, ["-f"], "bcachefs", ["fsck", "-n"]),
+      new("GFS2", "mkfs.gfs2", 256, ["-O", "-p", "lock_nolock", "-j", "1"], "fsck.gfs2", ["-n"]),
+      new("OCFS2", "mkfs.ocfs2", 256, ["-q", "-F", "-M", "local"], "fsck.ocfs2", ["-n"]),
+      new("HFS+", "mkfs.hfsplus", 64, [], "fsck.hfsplus", ["-n", "-f"]),
+      new("APFS", "mkfs.apfs", 128, [], "fsck.apfs", []),
+      new("Minix", "mkfs.minix", 16, [], "fsck.minix", ["-f"]),
+      new("UDF", "mkfs.udf", 64, []),
+      new("BFS", "mkfs.bfs", 16, []),
+      new("cramfs", "mkfs.cramfs", 0, [], "fsck.cramfs", [], FromFolder: true),
+      new("EROFS", "mkfs.erofs", 0, [], "fsck.erofs", [], FromFolder: true),
+      new("SquashFS", "mksquashfs", 0, [], FromFolder: true),
+    ];
+    var report = new List<string>();
+    var damaged = new List<string>();
+    foreach (var k in kinds) {
+      var root = Scratch();
+      try {
+        if (Tool(k.Mkfs) is not { } mkfs) { report.Add($"{k.Name}: {k.Mkfs} missing"); continue; }
+        var src = Directory.CreateDirectory(Path.Combine(root.FullName, "made"));
+        File.WriteAllText(Path.Combine(src.FullName, "made.txt"), "made by " + k.Mkfs);
+        var img = Path.Combine(root.FullName, "volume.img");
+        (int Code, string Output) made;
+        if (k.FromFolder) {
+          made = k.Mkfs switch {
+            "mksquashfs" => Run(mkfs, src.FullName, img, "-quiet", "-noappend"),
+            "mkfs.erofs" => Run(mkfs, img, src.FullName),
+            _ => Run(mkfs, src.FullName, img),
+          };
+        } else {
+          using (var f = File.Create(img)) f.SetLength(k.Mb * 1024L * 1024);
+          made = Run(mkfs, [.. k.Args, img]);
+        }
+        if (made.Code != 0) { report.Add($"{k.Name}: {k.Mkfs} failed here ({made.Output.Trim().Split('\n').LastOrDefault()})"); continue; }
+
+        using var d = AsDevice(img);
+        JsonElement listing;
+        try { listing = Listing(d); } catch (Exception e) { report.Add($"{k.Name}: not readable ({e.GetType().Name}: {e.Message})"); continue; }
+        var format = listing.GetProperty("format").GetString();
+        if (k.FromFolder && !Names(listing).Contains("made.txt")) damaged.Add($"{k.Name}: read as {format} without the file mkfs put there");
+        if (!listing.GetProperty("writable").GetBoolean()) {
+          var before = Sha(img);
+          var probe = Path.Combine(root.FullName, "probe.txt");
+          File.WriteAllText(probe, "x");
+          try { DeviceCommands.Add(d, [new(probe, "probe.txt")], null); damaged.Add($"{k.Name}: read-only, yet an edit went through"); } catch (Exception) { }
+          if (Sha(img) != before) damaged.Add($"{k.Name}: read-only, yet the volume changed");
+          report.Add($"{k.Name}: read ({format}), read-only: {listing.GetProperty("readonly_reason").GetString()}");
+          continue;
+        }
+
+        var work = Directory.CreateDirectory(Path.Combine(root.FullName, "work"));
+        File.WriteAllText(Path.Combine(work.FullName, "hello.txt"), "hello from failBrauwser");
+        File.WriteAllBytes(Path.Combine(work.FullName, "big.bin"), Enumerable.Range(0, 300_000).Select(i => (byte)(i * 31)).ToArray());
+        (string Step, Action Edit)[] steps = [
+          ("add a small file", () => DeviceCommands.Add(d, [new(Path.Combine(work.FullName, "hello.txt"), "hello.txt")], null)),
+          ("add a 300 KB file", () => DeviceCommands.Add(d, [new(Path.Combine(work.FullName, "big.bin"), "big.bin")], null)),
+          ("add into a new folder", () => DeviceCommands.Add(d, [new(Path.Combine(work.FullName, "hello.txt"), "photos/inside.txt")], null)),
+          ("remove a file", () => DeviceCommands.Remove(d, ["hello.txt"], null)),
+        ];
+        var added = false;
+        var outcome = new List<string>();
+        foreach (var (step, edit) in steps) {
+          if (step == "remove a file" && !added) { outcome.Add("remove a file: nothing was added to remove"); continue; }
+          var before = Sha(img);
+          try {
+            edit();
+          } catch (Exception e) {
+            if (Sha(img) != before) damaged.Add($"{k.Name}: '{step}' was refused, yet the volume changed");
+            outcome.Add($"{step}: refused ({e.Message.Split('\n')[0]})");
+            continue;
+          }
+          if (k.Fsck != null && Tool(k.Fsck) is { } fsck) {
+            var (code, output) = Run(fsck, [.. k.FsckArgs ?? [], img]);
+            if (code != 0) { damaged.Add($"{k.Name}: after '{step}' {k.Fsck} answers {code}: {output.Trim().Split('\n').LastOrDefault()}"); break; }
+          }
+          if (step == "add a small file") added = true;
+          outcome.Add($"{step}: done{(k.Fsck != null && Tool(k.Fsck) != null ? ", " + k.Fsck + " clean" : ", no fsck here")}");
+        }
+        report.Add($"{k.Name}: read ({format}), " + string.Join("; ", outcome));
+      } finally {
+        root.Delete(true);
+      }
+    }
+    TestContext.Out.WriteLine(string.Join("\n", report));
+    Assert.That(damaged, Is.Empty, string.Join("\n", report));
   }
 
   [Test]

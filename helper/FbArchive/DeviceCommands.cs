@@ -13,20 +13,22 @@ public static class DeviceCommands {
   static DeviceCommands() => FormatRegistration.EnsureInitialized();
 
   /// <summary>
-  /// The file systems whose editors change a volume in place, never writing it anew, and refuse
-  /// rather than rebuild where they cannot: FAT and NTFS walk the volume in memory and write it back
-  /// whole at its own size, ext2/3/4 patches its blocks, exFAT edits its top folder. Pinned by
-  /// <c>FbArchive.Tests/DeviceTests.cs</c> against <c>fsck</c> on real images. Every other file system
-  /// opens read-only on a drive: its edits fall back to a rebuild, which a drive cannot take safely.
+  /// Why the volume on <paramref name="d"/> cannot be changed, if that is the case. Every file system
+  /// CompressionWorkbench has an editor for is written — the same rule as for an image file, and the
+  /// same few whose edits are known to damage it stay read-only. What keeps a drive safe is not a list
+  /// of formats but <see cref="Device.Change"/>: an edit that would leave the drive at another size,
+  /// or a volume that does not read back with the edit in it, reaches the drive with nothing written.
   /// </summary>
-  public static readonly IReadOnlySet<string> InPlace = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Fat", "ExFat", "Ext", "Ntfs" };
-
-  /// <summary>Why the volume on <paramref name="d"/> cannot be changed, if that is the case.</summary>
   public static string? ReadOnlyReason(Device d, F format, string? force) {
     if (force != null) return Commands.ReadOnlyReason(format, d.Path) ?? "a chosen Open-as container opens read-only";
     if (!d.Writable) return "The drive was opened read-only.";
-    if (!InPlace.Contains(format.ToString()))
-      return $"On a drive, {format} volumes open read-only: their edits write the whole volume anew, which a drive cannot take safely.";
+    if (Commands.NotEditable.TryGetValue(format.ToString(), out var why)) return why;
+    var ops = Ops(format);
+    // CompressionWorkbench keeps every file system in a FileSystem.* namespace; a partition table or a
+    // disk image container (FileFormat.*) is no file system, and its "edit" would add or drop partitions.
+    if (ops.GetType().Namespace?.StartsWith("FileSystem.", StringComparison.Ordinal) != true)
+      return $"{format} is no file system: on a drive only a file system is written, and the partitions of a whole drive are opened on their own.";
+    if (ops is not IArchiveModifiable) return $"{format} volumes cannot be changed: CompressionWorkbench reads them but has no editor for them.";
     return null;
   }
 
@@ -146,20 +148,23 @@ public static class DeviceCommands {
     return ops is IArchiveModifiable editor ? (editor, ops) : throw new NotSupportedException($"{format} volumes cannot be changed.");
   }
 
-  /// <summary>Adds files and folders; a file of the same name is replaced. The device is flushed before the answer.</summary>
+  /// <summary>
+  /// Adds files and folders; a file of the same name is replaced. One edit through
+  /// <see cref="Device.Change"/>: the replaced file's removal and the addition reach the device
+  /// together or not at all, and are on it before the answer.
+  /// </summary>
   public static void Add(Device d, IReadOnlyList<AddItem> items, string? password) {
     var inputs = new List<ArchiveInput>();
     foreach (var item in items) Commands.Expand(item, inputs);
     if (inputs.Count == 0) return;
-    using var s = d.Open();
-    var (editor, ops) = Editor(d, s);
-    Progress.Current?.Phase("adding", inputs.Where(i => !i.IsDirectory && File.Exists(i.FullPath)).Sum(i => new FileInfo(i.FullPath).Length));
-    var listing = ListOf(ops, s, password);
-    var existing = listing.Select(e => Commands.Normalize(e.Name)).ToHashSet(StringComparer.Ordinal);
-    // Replacing a file means dropping the old entry first, as for an image.
-    var replaced = inputs.Where(i => !i.IsDirectory && existing.Contains(Commands.Normalize(i.EntryName))).Select(i => Commands.Normalize(i.EntryName)).ToHashSet(StringComparer.Ordinal);
-    var options = new ArchiveMutationOptions { Password = password };
-    try {
+    d.Change(s => {
+      var (editor, ops) = Editor(d, s);
+      Progress.Current?.Phase("adding", inputs.Where(i => !i.IsDirectory && File.Exists(i.FullPath)).Sum(i => new FileInfo(i.FullPath).Length));
+      var listing = ListOf(ops, s, password);
+      var existing = listing.Select(e => Commands.Normalize(e.Name)).ToHashSet(StringComparer.Ordinal);
+      // Replacing a file means dropping the old entry first, as for an image.
+      var replaced = inputs.Where(i => !i.IsDirectory && existing.Contains(Commands.Normalize(i.EntryName))).Select(i => Commands.Normalize(i.EntryName)).ToHashSet(StringComparer.Ordinal);
+      var options = new ArchiveMutationOptions { Password = password };
       if (replaced.Count > 0) {
         s.Position = 0;
         editor.Remove(s, listing.Where(e => replaced.Contains(Commands.Normalize(e.Name))).Select(e => e.Name).ToArray(), options);
@@ -170,24 +175,49 @@ public static class DeviceCommands {
         s.Position = 0;
         editor.Add(s, fresh, options);
       }
-    } finally {
-      d.Flush();
-    }
+      ReadsBack(s, ops, password, inputs.Select(i => Commands.Normalize(i.EntryName)), []);
+    });
   }
 
-  /// <summary>Removes entries; a folder goes with everything below it.</summary>
+  /// <summary>Removes entries; a folder goes with everything below it. One edit through <see cref="Device.Change"/>.</summary>
   public static void Remove(Device d, string[] names, string? password) {
-    using var s = d.Open();
-    var (editor, ops) = Editor(d, s);
-    var wanted = names.Select(Commands.Normalize).Where(n => n.Length > 0).ToArray();
-    var raw = ListOf(ops, s, password).Where(e => wanted.Any(n => Commands.IsAtOrBelow(Commands.Normalize(e.Name), n))).Select(e => e.Name).ToArray();
-    if (raw.Length == 0) return;
-    try {
+    d.Change(s => {
+      var (editor, ops) = Editor(d, s);
+      var wanted = names.Select(Commands.Normalize).Where(n => n.Length > 0).ToArray();
+      var raw = ListOf(ops, s, password).Where(e => wanted.Any(n => Commands.IsAtOrBelow(Commands.Normalize(e.Name), n))).Select(e => e.Name).ToArray();
+      if (raw.Length == 0) return;
       s.Position = 0;
       editor.Remove(s, raw, new ArchiveMutationOptions { Password = password });
-    } finally {
-      d.Flush();
+      ReadsBack(s, ops, password, [], raw.Select(Commands.Normalize));
+    });
+  }
+
+  /// <summary>
+  /// The edited volume, still held back from the drive, read again by the format's own reader: it has
+  /// to be the same file system, list every entry the edit added and none it removed. Anything else —
+  /// an editor that left the volume unreadable, a rebuild that dropped what it did not understand —
+  /// throws, and <see cref="Device.Change"/> writes nothing.
+  /// </summary>
+  private static void ReadsBack(Stream s, IArchiveFormatOperations ops, string? password, IEnumerable<string> added, IEnumerable<string> removed) {
+    List<ArchiveEntry> listing;
+    try {
+      s.Position = 0;
+      var format = FormatDetector.DetectByContent(s);
+      s.Position = 0;
+      if (format == F.Unknown || Ops(format).GetType() != ops.GetType()) throw new InvalidDataException("it no longer reads as the same file system");
+      listing = ListOf(ops, s, password);
+    } catch (Exception e) {
+      throw new InvalidDataException($"The edit was not written: the volume it made does not read back ({e.Message}).", e);
     }
+    // A folder counts where something lies below it (not every file system lists folders of their
+    // own), and a name in another case where the file system stores names in one case only.
+    var names = listing.Select(e => Commands.Normalize(e.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    bool There(string n) => names.Contains(n) || names.Any(x => x.StartsWith(n + "/", StringComparison.OrdinalIgnoreCase));
+    if (added.FirstOrDefault(n => n.Length > 0 && !There(n)) is { } missing)
+      throw new InvalidDataException($"The edit was not written: '{missing}' is not on the volume it made.");
+    var exact = listing.Select(e => Commands.Normalize(e.Name)).ToHashSet(StringComparer.Ordinal);
+    if (removed.FirstOrDefault(exact.Contains) is { } left)
+      throw new InvalidDataException($"The edit was not written: '{left}' is still on the volume it made.");
   }
 
   /// <summary>Creates an empty folder, stamped with the current time.</summary>

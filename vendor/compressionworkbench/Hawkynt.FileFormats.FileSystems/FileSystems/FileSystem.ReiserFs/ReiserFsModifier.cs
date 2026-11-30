@@ -104,6 +104,26 @@ internal static class ReiserFsModifier {
   }
 
   /// <summary>
+  /// Creates the (empty) directory <paramref name="name"/> in place. There is no rebuild to fall
+  /// back to — <see cref="ReiserFsWriter"/> makes directories only around files — so an edge case
+  /// the in-place path defers is refused with the image unchanged.
+  /// </summary>
+  public static void AddDirectory(Stream image, string name) {
+    ArgumentNullException.ThrowIfNull(image);
+    ArgumentNullException.ThrowIfNull(name);
+    image.Position = 0;
+    byte[] current;
+    using (var snapshot = new MemoryStream()) {
+      image.CopyTo(snapshot);
+      current = snapshot.ToArray();
+    }
+    var inPlace = ReiserFsInPlaceAdder.AddDirectory(current, name);
+    image.Position = 0;
+    image.Write(inPlace);
+    image.SetLength(inPlace.Length);
+  }
+
+  /// <summary>
   /// Removes the named entry from the ReiserFS image. Returns true if it was
   /// present and removed; false if no such name existed.
   /// </summary>

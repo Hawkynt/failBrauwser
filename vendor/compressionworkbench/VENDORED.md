@@ -37,6 +37,14 @@ Still local (candidates for upstream pull requests):
   removing one removed both
 - (fix) NTFS, FAT and ext remove each entry once when a folder and entries inside it are both
   named; the second removal failed with "not found"
+- (fix) ReiserFS in-place add takes a file's data blocks from the free-space bitmap
+  (`ReiserFsInPlaceAdder.AppendDataBlocks`, first-fit as reiserfscore's allocator) and appends
+  blocks past the end only once the volume is full: before, every file past a leaf's tail grew the
+  image, so no such file could be added to a volume of fixed size — a drive. Pinned by
+  `helper/FbArchive.Tests/DeviceTests.cs` against `reiserfsck --check`.
+- (fix) ReiserFS makes an empty folder that is asked for (`ReiserFsInPlaceAdder.AddDirectory`,
+  `ReiserFsModifier.AddDirectory`): `Add` passed only files on, so a new folder was answered as made
+  and was not there. Pinned the same way.
 - `Compression.Registry/RebuildStaging.cs`, failBrauwser's former rebuild staging, kept for the
   helper's tests (`RebuildStaging.Normalize`)
 - (perf) VeraCrypt/TrueCrypt unlocking (`TcKdf.cs`, `TcVolume.cs`): the header-key derivations

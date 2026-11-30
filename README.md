@@ -568,12 +568,23 @@ the handed-over file as you. On Windows the device is opened by the elevated run
 which hands its handle over to the window the same way. The device stays open, exclusively on Linux
 (nothing mounts it meanwhile), until it is mounted or ejected from failBrauwser.
 
-Writing works where the file system's own editor changes an image in place — FAT, exFAT (its top
-folder), ext2/3/4 and NTFS — and the volume opens read-only, with the reason in the status
-bar, for every other file system and for the partitions of a whole drive. An edit is refused while
-the system has the volume mounted (checked before each edit, by device number), and a drive keeps its
-size: an edit that would write the volume anew is refused before a byte is written. FAT and NTFS
-edits hold the volume in memory and are refused for volumes above 2 GiB. On Windows a whole drive
+The system's own driver comes first: a volume it can mount is mounted as always, and only one it has
+no driver for, or whose mount fails, is read by CompressionWorkbench instead. Writing then works for
+every file system CompressionWorkbench has an editor for — the same rule as for an image file, so
+ext4 on Windows, ReiserFS on a Linux that dropped it (6.13 and later), HFS+ or Btrfs on either — and
+the volume opens read-only, with the reason in the status bar, where it has none, for the few whose
+edits are known to damage them (ODS-1), and for the partitions of a whole drive. An edit is refused
+while the system has the volume mounted (checked before each edit, by device number). Every edit is
+held back from the drive until it has finished: what it wrote is put aside in a scratch file, the
+volume it made is read again by its own reader, and only if that volume is the same file system at
+the drive's own size, with every added entry in it and no removed one, do the blocks that differ from
+the drive reach it. An editor that can only lay a volume out anew at another size — the rebuild most
+read-mostly file systems fall back to — is therefore refused with not a byte written instead of
+shrinking the drive, and a FAT or NTFS edit, which writes its whole volume back, changes on the drive
+only the blocks it changed. What each file system on this machine came to is pinned by
+`helper/FbArchive.Tests/DeviceTests.cs` (*EveryFileSystemIsEditedCleanlyOrLeftExactlyAsItWas*),
+against each file system's own fsck. FAT and NTFS edits hold the volume in memory and are refused for
+volumes above 2 GiB. On Windows a whole drive
 opens read-only, and a volume is written only while Windows recognises no file system on it.
 
 **Comparing folders:** *Tools → Compare Folders* (or *Compare* in the right-click menu of two
@@ -1542,9 +1553,10 @@ such a script (see `src/ui/selftest.rs` for the commands).
   browsed folder itself while a pinned name stands there, because the root of that exFAT volume takes no system
   attribute, and an unmarked root shows the label.
 - Edits to formats without in-place modification rebuild the archive.
-- Drives opened without mounting are tested on image files handed over as open devices, through
-  every opening route but the real ones: UDisks2's `OpenDevice` and pkexec on a real device, and the
-  elevated open on Windows, have not been run yet.
+- Drives opened without mounting are tested on image files handed over as open devices, and on a real
+  SD card partition through UDisks2's `OpenDevice` on 2026-11-30: ext4 and ReiserFS (which that kernel
+  cannot mount) were browsed and edited, fsck found them clean, and a mount attempt failed while the
+  partition was held. pkexec on a real device and the elevated open on Windows have not been run yet.
 - Hybrid ISO images are read-only; Rock Ridge names longer than about 170 bytes are
   shortened when an ISO is rebuilt.
 - The folder total in the status bar follows changes in the folder itself; changes deeper

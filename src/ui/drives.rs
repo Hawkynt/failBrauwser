@@ -1866,7 +1866,7 @@ async fn udisks_attach_and_mount(image: &Path) -> Result<PathBuf, String> {
             opts.insert("read-only", !writable);
             let args = glib::Variant::tuple_from_iter([glib::variant::Handle(index).to_variant(), opts.end()]);
             let (reply, _) = conn
-                .call_with_unix_fd_list_future(Some(UDISKS), "/org/freedesktop/UDisks2/Manager", "org.freedesktop.UDisks2.Manager", "LoopSetup", Some(&args), Some(glib::VariantTy::new("(o)").unwrap()), auth_flags(), -1, Some(&fds))
+                .call_with_unix_fd_list_future(Some(UDISKS), "/org/freedesktop/UDisks2/Manager", "org.freedesktop.UDisks2.Manager", "LoopSetup", Some(&args), Some(glib::VariantTy::new("(o)").unwrap()), auth_flags(), failbrauwser::drives::AUTH_TIMEOUT_MS, Some(&fds))
                 .await
                 .map_err(|e| gio::DBusError::remote_error(&e).map(|_| strip_dbus_prefix(&e.to_string())).unwrap_or_else(|| e.to_string()))?;
             reply.child_value(0).str().unwrap_or_default().to_string()
@@ -2033,7 +2033,7 @@ async fn call(object: &str, iface: &str, method: &str, args: glib::Variant) -> R
         return fake_call(object, method, &args);
     }
     let conn = gio::bus_get_future(gio::BusType::System).await.map_err(|e| e.to_string())?;
-    conn.call_future(Some(UDISKS), object, iface, method, Some(&args), None, auth_flags(), -1)
+    conn.call_future(Some(UDISKS), object, iface, method, Some(&args), None, auth_flags(), failbrauwser::drives::AUTH_TIMEOUT_MS)
         .await
         .map_err(|e| gio::DBusError::remote_error(&e).map(|_| strip_dbus_prefix(&e.to_string())).unwrap_or_else(|| e.to_string()))
 }

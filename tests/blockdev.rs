@@ -162,8 +162,12 @@ fn a_drive_opened_read_only_is_never_written() {
     assert_eq!(sha(&img), before);
 }
 
+/// Minix's editor cannot make a lone empty folder: it either lays the volume out anew, smaller than
+/// the drive, or answers success without the folder (measured 2026-11-30). The volume is writable, and
+/// that edit is refused — by the drive keeping its size or by the volume not reading back with the
+/// folder in it — with not a byte of the drive written.
 #[test]
-fn a_volume_whose_edits_would_rebuild_it_stays_read_only() {
+fn an_edit_the_volume_does_not_take_writes_nothing() {
     let Some(h) = helper() else { return };
     let d = tempfile::tempdir().unwrap();
     let Some(img) = image(d.path(), "minix.img", 16, "mkfs.minix", &[]) else { return };
@@ -172,9 +176,9 @@ fn a_volume_whose_edits_would_rebuild_it_stays_read_only() {
     let v = Vfs::new(h.clone(), d.path().join("cache"));
     let loc = ArchiveLoc::root(dev.clone());
     let a = v.archive(&loc).unwrap();
-    assert!(!a.writable);
-    assert!(a.readonly_reason.as_deref().unwrap_or_default().contains("read-only"));
-    assert!(v.mkdir(&loc, "x").is_err());
+    assert!(a.writable, "{:?}", a.readonly_reason);
+    let refused = format!("{:?}", v.mkdir(&loc, "x").expect_err("the folder the editor does not make is refused"));
+    assert!(refused.contains("keeps its size") || refused.contains("not on the volume it made"), "{refused}");
     blockdev::close(&dev);
     assert_eq!(sha(&img), before, "not a byte written");
 }
